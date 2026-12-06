@@ -214,6 +214,35 @@ enum LocalInstallationIdentityFactory {
         guard status == CCCryptorStatus(kCCSuccess) else { throw ToolError.message(AppText.text("无法加密本机安装密钥")) }
         return Data(output.prefix(written))
     }
+
+    /// Re-signs the server certificate with the stored CA key: new SAN list, new
+    /// one-year leaf, same trusted root, so no profile reinstall is needed.
+    static func renewServerIdentity(caKey: Data, caCertificate: Data, identifier: UUID,
+                                    extraHosts: [String] = []) throws -> Material {
+        var error: Unmanaged<CFError>?
+        let attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeySizeInBits as String: 2048,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
+        ]
+        guard let ca = SecKeyCreateWithData(caKey as CFData, attributes as CFDictionary, &error) else {
+            throw ToolError.message(AppText.text("无法读取已保存的安装 CA 私钥"))
+        }
+        let server = try key()
+        let serverPublic = try publicBytes(server)
+        let issuer = name("iPadn Local CA " + String(identifier.uuidString.prefix(8)))
+        let subject = name("iPadn Local Installation")
+        let now = Date()
+        let serverCertificate = try certificate(publicKey: serverPublic, signingKey: ca, issuer: issuer, subject: subject,
+            from: now.addingTimeInterval(-300), until: now.addingTimeInterval(365 * 86400), ca: false,
+            authorityKey: try publicBytes(ca), extraHosts: extraHosts)
+        let password = UUID().uuidString
+        let keyInfo = DER.sequence([DER.integer(Data([0])), rsaAlgorithm, DER.value(0x04, try externalBytes(server))])
+        let pfx = try pkcs12(privateKeyInfo: keyInfo, certificates: [serverCertificate, caCertificate], password: password)
+        _ = try InstallationCertificate.importPKCS12(pfx, password: password)
+        return Material(pkcs12: pfx, password: password, rootCertificate: caCertificate,
+                        identifier: identifier, caKey: caKey)
+    }
 }
 
 private enum DER {
@@ -244,34 +273,5 @@ private enum DER {
             output.append(contentsOf: bytes)
         }
         return value(0x06, output)
-    }
-
-    /// Re-signs the server certificate with the stored CA key: new SAN list, new
-    /// one-year leaf, same trusted root, so no profile reinstall is needed.
-    static func renewServerIdentity(caKey: Data, caCertificate: Data, identifier: UUID,
-                                    extraHosts: [String] = []) throws -> Material {
-        var error: Unmanaged<CFError>?
-        let attributes: [String: Any] = [
-            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
-            kSecAttrKeySizeInBits as String: 2048,
-            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
-        ]
-        guard let ca = SecKeyCreateWithData(caKey as CFData, attributes as CFDictionary, &error) else {
-            throw ToolError.message(AppText.text("无法读取已保存的安装 CA 私钥"))
-        }
-        let server = try key()
-        let serverPublic = try publicBytes(server)
-        let issuer = name("iPadn Local CA " + String(identifier.uuidString.prefix(8)))
-        let subject = name("iPadn Local Installation")
-        let now = Date()
-        let serverCertificate = try certificate(publicKey: serverPublic, signingKey: ca, issuer: issuer, subject: subject,
-            from: now.addingTimeInterval(-300), until: now.addingTimeInterval(365 * 86400), ca: false,
-            authorityKey: try publicBytes(ca), extraHosts: extraHosts)
-        let password = UUID().uuidString
-        let keyInfo = DER.sequence([DER.integer(Data([0])), rsaAlgorithm, DER.value(0x04, try externalBytes(server))])
-        let pfx = try pkcs12(privateKeyInfo: keyInfo, certificates: [serverCertificate, caCertificate], password: password)
-        _ = try InstallationCertificate.importPKCS12(pfx, password: password)
-        return Material(pkcs12: pfx, password: password, rootCertificate: caCertificate,
-                        identifier: identifier, caKey: caKey)
     }
 }
