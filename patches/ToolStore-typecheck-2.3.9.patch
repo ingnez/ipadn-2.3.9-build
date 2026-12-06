@@ -1,0 +1,31 @@
+diff --git a/iPadn-iOS/iPadn/App/ToolStore.swift b/iPadn-iOS/iPadn/App/ToolStore.swift
+index 7a197e3..d742a60 100644
+--- a/iPadn-iOS/iPadn/App/ToolStore.swift
++++ b/iPadn-iOS/iPadn/App/ToolStore.swift
+@@ -3427,12 +3427,14 @@ final class ToolStore: ObservableObject {
+                 .joined(separator: "\n")
+         }
+         let installLog = InstallLog.shared.text.isEmpty ? "(empty)" : cleanLines(InstallLog.shared.text)
+-        return [
++        let installMode: String = settings.nativeInstallation ? "native" : (settings.automaticInstallation ? "one-tap" : (settings.localInstallation ? "local certificate" : "proxy"))
++        let appVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
++        let lines: [String] = [
+             "iPadn " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""), "Platform: \(settings.store.platform.title)", "Region: \(settings.store.country)",
+             "Jobs: \(downloads.jobs.count)", "Concurrent limit: \(settings.maxConcurrentDownloads)",
+             "Version sources: \(settings.versionSources.filter(\.enabled).count)",
+             "Task states: " + downloads.jobs.map { "\($0.id.uuidString.prefix(8)): \($0.status.rawValue)" }.joined(separator: ", "),
+-            "Installation: " + (settings.nativeInstallation ? "native" : settings.automaticInstallation ? "one-tap" : settings.localInstallation ? "local certificate" : "proxy"),
++            "Installation: " + installMode,
+             "Native installer: " + (NativeInstaller.isAvailable ? "linked" : "not linked") + ", pairing file: " + (NativeInstaller.hasPairingFile ? "yes" : "no"),
+             "Runs inside LiveContainer: " + (InstallLog.insideLiveContainer ? "yes" : "no"),
+             "Proxy or VPN on: " + (LocalHostRecord.proxyOrVPNActive ? "yes" : "no"),
+@@ -3442,7 +3444,8 @@ final class ToolStore: ObservableObject {
+             "Recent request failures (metadata only):", cleanLines(RequestFailureLog.text),
+             "Installation server log:", installLog,
+             "Contains no credentials, cookies, Apple account names or download URLs."
+-        ].joined(separator: "\n")
++        ]
++        return lines.joined(separator: "\n")
+     }
+ }
+ 
