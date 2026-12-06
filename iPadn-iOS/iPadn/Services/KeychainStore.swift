@@ -23,9 +23,12 @@ enum KeychainStore {
         return result as? Data
     }
     private static func write(account: String, data: Data) throws {
+        // ThisDeviceOnly + no iCloud Keychain sync: account cookies and tokens
+        // must never travel to another device through a backup or keychain sync.
         let attributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrSynchronizable as String: false
         ]
         let status = SecItemUpdate(query(account: account) as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
@@ -39,6 +42,20 @@ enum KeychainStore {
     private static func delete(account: String) {
         SecItemDelete(query(account: account) as CFDictionary)
     }
+    /// The pre-split layout kept every account in one item. Make sure it is
+    /// device-only too before it is migrated, and remove it once the per-account
+    /// items exist.
+    private static func tightenLegacyItem() {
+        let attributes: [String: Any] = [
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrSynchronizable as String: false
+        ]
+        let status = SecItemUpdate(query(account: LocalResources.accounts) as CFDictionary, attributes as CFDictionary)
+        if status != errSecSuccess && status != errSecItemNotFound {
+            AppLog.warn("legacy account keychain item could not be marked device-only (\(status))")
+        }
+    }
+
     private static func legacyAccounts() -> [AppleAccount]? {
         guard let data = read(account: LocalResources.accounts) else { return nil }
         return try? JSONDecoder().decode([AppleAccount].self, from: data)
@@ -49,6 +66,7 @@ enum KeychainStore {
            let decoded = try? JSONDecoder().decode([String].self, from: data) {
             order = decoded
         }
+        tightenLegacyItem()
         if order.isEmpty, let legacy = legacyAccounts() {
             // One-time migration from the single-item layout.
             order = legacy.map(\.id)
@@ -60,6 +78,9 @@ enum KeychainStore {
             }
             return legacy
         }
+        // The aggregate item is no longer authoritative: drop it so old data
+        // cannot be restored from a backup next to the per-account items.
+        delete(account: LocalResources.accounts)
         var accounts: [AppleAccount] = []
         for id in order {
             guard let data = read(account: accountKey(id)) else { continue }
@@ -126,7 +147,8 @@ enum StoreProofStore {
         guard let data = try? JSONEncoder().encode(trimmed) else { return }
         let attributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrSynchronizable as String: false
         ]
         let status = SecItemUpdate(query() as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {

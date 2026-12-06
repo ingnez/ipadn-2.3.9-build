@@ -166,6 +166,7 @@ enum MacPackageSecrets {
         var item = query(id)
         item[kSecValueData as String] = try JSONEncoder().encode(entry)
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        item[kSecAttrSynchronizable as String] = false
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else { throw ToolError.message(AppText.text("无法保存 Mac 下载授权（\(status)）")) }
     }
