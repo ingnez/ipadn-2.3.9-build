@@ -333,7 +333,7 @@ struct InstallationSettingsView: View {
                 try await Task.detached(priority: .userInitiated) {
                     try InstallationCertificate.save(data: material.pkcs12, password: material.password,
                         localRoot: material.rootCertificate, localIdentifier: material.identifier,
-                        localCAKey: material.caKey)
+                        localCAKey: material.caKey, localIssuedAt: Date())
                 }.value
                 store.installation.stopHosting(); store.settings.localInstallation = true; store.settings.localInstallHost = ManifestBuilder.defaultLocalHost
                 ManifestBuilder.invalidateLoopbackHostCache()

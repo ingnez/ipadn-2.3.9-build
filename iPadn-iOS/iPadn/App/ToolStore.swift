@@ -314,6 +314,14 @@ final class ToolStore: ObservableObject {
         // so cold launch does not block first-frame rendering.
         Task { await DecryptRecordStore.shared.loadAsync() }
         Task.detached(priority: .utility) { FairPlayDecryptor.cleanupStaleStaging() }
+        // Renew the device-created install certificate before its one-year leaf
+        // expires, so an install never fails because nobody opened the settings
+        // page. Runs off the main thread; the trusted root profile is reused.
+        let renewHost = settings.localInstallHost
+        Task.detached(priority: .utility) {
+            let extraHosts = (renewHost.isEmpty || renewHost == ManifestBuilder.defaultLocalHost) ? [] : [renewHost]
+            InstallationCertificate.renewLocalIdentityIfDue(extraHosts: extraHosts)
+        }
         apple.$activeID.dropFirst().removeDuplicates().sink { [weak self] id in
             guard let self else { return }
             self.ownedRevision = UUID()

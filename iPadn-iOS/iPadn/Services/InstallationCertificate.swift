@@ -11,6 +11,9 @@ enum InstallationCertificate {
         /// PKCS#1 CA private key for a device-created (not imported) root, so the
         /// leaf can be renewed without a new trust profile. Never exported.
         var localCAKey: Data?
+        /// When the local leaf was last signed, so renewal can happen before it
+        /// expires instead of at the first failed install.
+        var localIssuedAt: Date?
     }
     // Security identities/certificates are immutable here; each validation creates its own trust object.
     struct Identity: @unchecked Sendable {
@@ -94,16 +97,17 @@ enum InstallationCertificate {
         return try LocalInstallationIdentityFactory.Material(pkcs12: saved.data, password: saved.password, rootCertificate: root, identifier: id).profile()
     }
     static func save(data: Data, password: String, localRoot: Data? = nil, localIdentifier: UUID? = nil,
-                     localCAKey: Data? = nil) throws {
+                     localCAKey: Data? = nil, localIssuedAt: Date? = nil) throws {
         _ = try importPKCS12(data, password: password)
         if localCAKey == nil, let previous = try? stored(), previous.localIdentifier == localIdentifier,
            let carried = previous.localCAKey {
             // Keep an existing CA key when only the leaf is replaced.
             return try save(data: data, password: password, localRoot: localRoot, localIdentifier: localIdentifier,
-                            localCAKey: carried)
+                            localCAKey: carried, localIssuedAt: localIssuedAt ?? previous.localIssuedAt)
         }
         let encoded = try JSONEncoder().encode(Stored(data: data, password: password, localRoot: localRoot,
-                                                      localIdentifier: localIdentifier, localCAKey: localCAKey))
+                                                      localIdentifier: localIdentifier, localCAKey: localCAKey,
+                                                      localIssuedAt: localIssuedAt))
         #if DEBUG
         if LocalResources.isPreview { previewStorage = encoded; return }
         #endif
@@ -131,7 +135,35 @@ enum InstallationCertificate {
         let material = try LocalInstallationIdentityFactory.renewServerIdentity(
             caKey: caKey, caCertificate: root, identifier: id, extraHosts: extraHosts)
         try save(data: material.pkcs12, password: material.password, localRoot: root,
-                 localIdentifier: id, localCAKey: caKey)
+                 localIdentifier: id, localCAKey: caKey, localIssuedAt: Date())
         return try importPKCS12(material.pkcs12, password: material.password)
     }
+
+    /// True when the local leaf was signed long enough ago (or before this
+    /// version recorded the date) that renewing now beats failing during an
+    /// install. Leaves older than 11 months of their 12-month life are due.
+    static func localRenewalDue(within days: Int = 30) -> Bool {
+        guard let saved = try? stored(), saved.localCAKey != nil else { return false }
+        guard let issued = saved.localIssuedAt else { return true }
+        return Date().timeIntervalSince(issued) >= Double(365 - days) * 86_400
+    }
+
+    /// Renews the leaf from the stored CA key when it is nearly expired. Safe to
+    /// call off the main thread at launch; returns true when a new leaf was
+    /// written. The trusted root profile stays valid, so nothing is reinstalled.
+    @discardableResult
+    static func renewLocalIdentityIfDue(extraHosts: [String] = []) -> Bool {
+        guard localRenewalDue() else { return false }
+        do {
+            let renewed = try renewLocalIdentity(extraHosts: extraHosts) != nil
+            if renewed { AppLog.info("installation leaf renewed from stored CA key") }
+            return renewed
+        } catch {
+            AppLog.warn("installation leaf renewal failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// When the current local leaf was signed, for the settings page.
+    static var localIssuedAt: Date? { (try? stored())?.localIssuedAt }
 }

@@ -55,6 +55,8 @@ struct SettingsView: View {
     @State private var activeSheet: ActiveSheet?
     @State private var presentedShareURL: URL?
     @State private var resetSettings = false
+    /// Guards the CA-key based leaf renewal button.
+    @State private var renewingCertificate = false
     @State private var pendingExportURL: URL?
     @State private var deferredBackupImport: Result<BackupInspectResult, Error>?
     @State private var pendingBackup: Data?
@@ -434,6 +436,24 @@ struct SettingsView: View {
                     Text(SigningCapability.state.isAvailable ? "可用" : "未授予")
                         .foregroundStyle(.secondary)
                 }
+                if InstallationCertificate.canRenewLeaf {
+                    LabeledContent("本机安装证书") {
+                        if let issued = InstallationCertificate.localIssuedAt {
+                            Text("签发自 \(issued.formatted(date: .abbreviated, time: .omitted))")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("未记录签发时间")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Button {
+                        renewLocalCertificate()
+                    } label: {
+                        Label("续期本机安装证书", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(renewingCertificate)
+                    .accessibilityIdentifier("settings.signing.renew")
+                }
             }
             Section("维护") {
                 NavigationLink(value: AccountRoute.storage) { Label("存储空间", systemImage: "internaldrive") }
@@ -680,6 +700,32 @@ extension SettingsView {
             .first(where: \.isKeyWindow)?
             .rootViewController?
             .presentedViewController != nil
+    }
+
+    /// Re-signs the local TLS leaf from the stored CA key. The trusted root
+    /// profile is untouched, so no profile needs reinstalling.
+    private func renewLocalCertificate() {
+        guard !renewingCertificate else { return }
+        renewingCertificate = true
+        UX.feedback()
+        let customHost = store.settings.localInstallHost
+        let extraHosts = (customHost.isEmpty || customHost == ManifestBuilder.defaultLocalHost) ? [] : [customHost]
+        Task {
+            defer { renewingCertificate = false }
+            do {
+                let renewed = try await Task.detached(priority: .userInitiated) {
+                    try InstallationCertificate.renewLocalIdentity(extraHosts: extraHosts) != nil
+                }.value
+                if renewed {
+                    ManifestBuilder.invalidateLoopbackHostCache()
+                    store.infoMessage = AppText.text("安装证书已续期，已信任的根证书继续有效。")
+                } else {
+                    store.infoMessage = AppText.text("这台设备上的安装证书不是 iPadn 创建的，续期请在「安装设置」中重新创建。")
+                }
+            } catch {
+                store.errorMessage = error.localizedDescription
+            }
+        }
     }
 
     private func waitUntilModalDismissedThen(_ action: @escaping @MainActor () -> Void) {
