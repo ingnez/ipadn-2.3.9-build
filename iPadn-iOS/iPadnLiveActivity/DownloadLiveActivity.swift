@@ -177,6 +177,17 @@ struct DownloadLiveActivity: Widget {
                     if let others = state.others { Text(others) }
                 }
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                // iOS 17 can act from the Lock Screen: pause the queue without
+                // opening the app. On iOS 16 the card keeps only the tap-through.
+                if #available(iOS 17.0, *), !state.ended, !state.paused {
+                    Button(intent: PauseDownloadsLiveActivityIntent()) {
+                        Label("暂停", systemImage: "pause.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(state.tint)
+                    .accessibilityIdentifier("live-activity.pause")
+                }
             }
             .padding(16)
             .activityBackgroundTint(nil)

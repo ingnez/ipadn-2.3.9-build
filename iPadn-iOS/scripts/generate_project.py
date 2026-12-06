@@ -187,7 +187,8 @@ objects[products]["children"].append(extension_product)
 extension_files, extension_sources = [], []
 # Activity attributes are shared: the app and the extension compile the same
 # file so a field added on one side can never drift from the other.
-SHARED_ACTIVITY_ATTRIBUTES = ["DownloadActivityAttributes.swift", "PairingActivityAttributes.swift"]
+SHARED_ACTIVITY_ATTRIBUTES = ["DownloadActivityAttributes.swift", "PairingActivityAttributes.swift",
+                            "DownloadActivityControl.swift"]
 for path in sorted((ROOT / "iPadnLiveActivity").glob("*.swift")):
     if path.name in SHARED_ACTIVITY_ATTRIBUTES:
         continue
@@ -213,6 +214,9 @@ extension_settings = {"PRODUCT_BUNDLE_IDENTIFIER": "app.local.iPadn.LiveActivity
                       "CURRENT_PROJECT_VERSION": app_settings["CURRENT_PROJECT_VERSION"], "SKIP_INSTALL": "YES",
                       "APPLICATION_EXTENSION_API_ONLY": "YES",
                       "SWIFT_EMIT_LOC_STRINGS": "YES", "LOCALIZATION_PREFERS_STRING_CATALOGS": "YES",
+                      # The Live Activity pause button is one source file in both
+                      # targets; this tells its extension copy not to run the action.
+                      "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "IPADN_WIDGET_EXTENSION $(inherited)",
                       "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"]}
 extension_configs = configs("Extension", extension_settings)
 add("ExtensionTarget", "PBXNativeTarget", buildConfigurationList=extension_configs, buildPhases=[extension_phase, extension_resources], buildRules=[], dependencies=[],
