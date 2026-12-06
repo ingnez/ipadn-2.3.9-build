@@ -1,5 +1,17 @@
-# The 2.3.9 source archive shipped with CRLF line endings; shell scripts
-# with a CRLF shebang or `set -o pipefail\r` fail on macOS runners.
-*.sh text eol=lf
-*.yml text eol=lf
-*.py text eol=lf
+# The 2.3.9 source archive was zipped on Windows, so every text file arrived
+# with CRLF. That broke the runner twice: `set -o pipefail\r` in the build
+# scripts, and a CRLF .patch that could not match ipatool's LF checkout.
+# Normalise text to LF (upstream layout) and keep real binaries untouched.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.pdf binary
+*.so binary
+*.wasm binary
+*.a binary
+*.ttf binary
+*.p12 binary
+*.mobileprovision binary
