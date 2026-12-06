@@ -39,7 +39,7 @@ export SDKROOT CC IPHONEOS_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
 cmake -S unicorn -B unicorn-build \
   -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$SDKROOT" \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
-  -DCMAKE_C_FLAGS="-target arm64-apple-ios$DEPLOYMENT_TARGET" \
+  -DCMAKE_C_FLAGS="-target arm64-apple-ios$DEPLOYMENT_TARGET -Os -ffunction-sections -fdata-sections" \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
   -DUNICORN_ARCH=x86 -DUNICORN_INTERPRETER=ON \
   -DUNICORN_BUILD_TESTS=OFF -DUNICORN_INSTALL=OFF
@@ -56,7 +56,9 @@ cp "$project_root/MacPKGBridge/bridge.go" ipatool/tools/ipadn-macpkg/bridge.go
   export GOOS=ios GOARCH=arm64 CGO_ENABLED=1
   export CGO_CFLAGS="-target arm64-apple-ios$DEPLOYMENT_TARGET -isysroot $SDKROOT"
   export CGO_LDFLAGS="-target arm64-apple-ios$DEPLOYMENT_TARGET -isysroot $SDKROOT"
-  go build -trimpath -buildmode=c-archive -o "$output/libiPadnMacPKG.a" ./tools/ipadn-macpkg
+  # -s -w drops the Go symbol table and DWARF from the archive.
+  go build -trimpath -buildmode=c-archive -ldflags="-s -w" \
+    -o "$output/libiPadnMacPKG.a" ./tools/ipadn-macpkg
 )
 rm -f "$output/libiPadnMacPKG.h"
 for symbol in iPadnMacPKGDecrypt iPadnMacPKGStatus iPadnMacPKGCancel; do

@@ -3,7 +3,15 @@ import Security
 
 /// Installation TLS material is separate from Apple accounts and never stored in preferences.
 enum InstallationCertificate {
-    private struct Stored: Codable { let data: Data; let password: String; var localRoot: Data?; var localIdentifier: UUID? }
+    private struct Stored: Codable {
+        let data: Data
+        let password: String
+        var localRoot: Data?
+        var localIdentifier: UUID?
+        /// PKCS#1 CA private key for a device-created (not imported) root, so the
+        /// leaf can be renewed without a new trust profile. Never exported.
+        var localCAKey: Data?
+    }
     // Security identities/certificates are immutable here; each validation creates its own trust object.
     struct Identity: @unchecked Sendable {
         let identity: SecIdentity
@@ -85,9 +93,17 @@ enum InstallationCertificate {
         guard let saved = try stored(), let root = saved.localRoot, let id = saved.localIdentifier else { return nil }
         return try LocalInstallationIdentityFactory.Material(pkcs12: saved.data, password: saved.password, rootCertificate: root, identifier: id).profile()
     }
-    static func save(data: Data, password: String, localRoot: Data? = nil, localIdentifier: UUID? = nil) throws {
+    static func save(data: Data, password: String, localRoot: Data? = nil, localIdentifier: UUID? = nil,
+                     localCAKey: Data? = nil) throws {
         _ = try importPKCS12(data, password: password)
-        let encoded = try JSONEncoder().encode(Stored(data: data, password: password, localRoot: localRoot, localIdentifier: localIdentifier))
+        if localCAKey == nil, let previous = try? stored(), previous.localIdentifier == localIdentifier,
+           let carried = previous.localCAKey {
+            // Keep an existing CA key when only the leaf is replaced.
+            return try save(data: data, password: password, localRoot: localRoot, localIdentifier: localIdentifier,
+                            localCAKey: carried)
+        }
+        let encoded = try JSONEncoder().encode(Stored(data: data, password: password, localRoot: localRoot,
+                                                      localIdentifier: localIdentifier, localCAKey: localCAKey))
         #if DEBUG
         if LocalResources.isPreview { previewStorage = encoded; return }
         #endif
@@ -99,5 +115,23 @@ enum InstallationCertificate {
             let added = SecItemAdd(item as CFDictionary, nil)
             guard added == errSecSuccess else { throw ToolError.message(AppText.text("无法保存安装证书（\(added)）")) }
         } else if status != errSecSuccess { throw ToolError.message(AppText.text("无法更新安装证书（\(status)）")) }
+    }
+
+    /// True when this device created the root CA and still holds its key.
+    static var canRenewLeaf: Bool {
+        (try? stored())?.localCAKey != nil
+    }
+
+    /// Re-signs the leaf certificate for the current host list using the stored CA
+    /// key. The trusted root profile stays valid, so users do not reinstall it.
+    @discardableResult
+    static func renewLocalIdentity(extraHosts: [String] = []) throws -> Identity? {
+        guard let saved = try stored(), let caKey = saved.localCAKey,
+              let root = saved.localRoot, let id = saved.localIdentifier else { return nil }
+        let material = try LocalInstallationIdentityFactory.renewServerIdentity(
+            caKey: caKey, caCertificate: root, identifier: id, extraHosts: extraHosts)
+        try save(data: material.pkcs12, password: material.password, localRoot: root,
+                 localIdentifier: id, localCAKey: caKey)
+        return try importPKCS12(material.pkcs12, password: material.password)
     }
 }

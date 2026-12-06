@@ -173,6 +173,7 @@ enum PackageService {
     }
 
     static func finish(staging: URL, id: UUID, asset: DownloadAsset?) throws -> (String, StoreApp) {
+        AppLog.info("package finish start job=\(id.uuidString.prefix(8))")
         let working = LocalResources.support.appendingPathComponent("\(id.uuidString).working.ipa")
         let workingName = working.lastPathComponent
         DownloadManager.activeTempFiles.withLock { _ = $0.insert(workingName) }

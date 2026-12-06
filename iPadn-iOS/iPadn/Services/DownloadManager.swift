@@ -352,6 +352,8 @@ final class DownloadManager: NSObject, ObservableObject {
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var lastSave = Date.distantPast
     private var transferMetrics: [UUID: TransferMetrics] = [:]
+    /// Transient-network retries per job (-1001 / -1005 only), capped at 2.
+    private var retryAttempts: [UUID: Int] = [:]
     private var progressPublishedAt: [UUID: TimeInterval] = [:]
     private var saveJobs: ([DownloadJob]) throws -> Void = { try LocalResources.save($0, filename: LocalResources.jobsFilename) }
     private lazy var session: URLSession = {
@@ -365,6 +367,8 @@ final class DownloadManager: NSObject, ObservableObject {
     }()
     private lazy var foregroundSession: URLSession = {
         let config = URLSessionConfiguration.default
+        // Weak signal: wait for connectivity instead of failing the job outright.
+        config.waitsForConnectivity = true
         config.httpMaximumConnectionsPerHost = 3
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 24 * 3600
@@ -527,6 +531,28 @@ final class DownloadManager: NSObject, ObservableObject {
 
     /// On cellular with Wi-Fi only on, running downloads go back to the queue
     /// (keeping their progress) and continue once Wi-Fi is back.
+    /// Refuses a multi-GB download on a nearly full volume before it starts.
+    private func hasRoomForDownload(expected: Int64, id: UUID) -> Bool {
+        guard expected > 0 else { return true }
+        guard let values = try? LocalResources.support.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+              let available = values.volumeAvailableCapacityForImportantUsage else { return true }
+        // Download buffer, ZIP rebuild during finish, and a little headroom.
+        let required = expected + expected / 4 + 128 * 1024 * 1024
+        guard available < required else { return true }
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        let message = AppText.text("存储空间不足：还需约 ")
+            + formatter.string(fromByteCount: required - available)
+            + AppText.text(" 才能下载这个应用")
+        fail(id, error: ToolError.message(message))
+        return false
+    }
+
+    private static func isTransientNetworkError(_ error: NSError) -> Bool {
+        error.domain == NSURLErrorDomain
+            && (error.code == NSURLErrorTimedOut || error.code == NSURLErrorNetworkConnectionLost)
+    }
+
     private func applyNetworkRule() {
         let blocked = wifiOnly && onCellular && !cellularAllowed
         if waitingForWiFi != blocked { waitingForWiFi = blocked }
@@ -856,6 +882,7 @@ final class DownloadManager: NSObject, ObservableObject {
         guard tasks[id] == nil, let index = jobs.firstIndex(where: { $0.id == id }), let url = jobs[index].sourceURL else { return }
         LocalResources.ensureDirectoriesExist()
         let active = activeSession(for: id)
+        if !hasRoomForDownload(expected: jobs[index].expected, id: id) { return }
         let usingBackground = (active === session)
         let task: URLSessionDownloadTask
         let rawResume = try? Data(contentsOf: LocalResources.resumeURL(id))
@@ -1476,6 +1503,7 @@ final class DownloadManager: NSObject, ObservableObject {
                 self.jobs[index].app = job.completing(with: result.1)
                 self.jobs[index].packageIconScanned = true
                 self.jobs[index].status = .completed
+                self.retryAttempts.removeValue(forKey: id)
                 self.jobs[index].downloaded = result.1.size; self.jobs[index].expected = result.1.size
                 self.jobs[index].error = nil
                 try? FileManager.default.removeItem(at: LocalResources.stagingURL(id))
@@ -1583,6 +1611,7 @@ final class DownloadManager: NSObject, ObservableObject {
         RequestFailureLog.record(nil, status: (error as? HTTPStatusError)?.code,
                                  error: error is HTTPStatusError || error is ToolError ? nil : error, stage: "download")
         jobs[index].status = .failed; jobs[index].error = error.localizedDescription
+        AppLog.error("download failed job=\(id.uuidString.prefix(8)) status=\(jobs[index].status.rawValue): \(error.localizedDescription)")
         jobs[index].foregroundFallback = Self.cannotCreateFile(error)
         persist(); schedule()
         notify(
@@ -2074,6 +2103,18 @@ extension DownloadManager: URLSessionDownloadDelegate {
             let fromBackgroundSession = session.configuration.identifier == Self.sessionID
             if fromBackgroundSession, Self.shouldFallbackToForeground(for: error), self.fallBackToForeground(id) { return }
 
+            // Apple CDN links expire: 403/410/416 mean the saved resume blob can
+            // never succeed, so drop it and ask for a freshly signed URL.
+            if let http = task.response as? HTTPURLResponse, [403, 410, 416].contains(http.statusCode) {
+                try? FileManager.default.removeItem(at: LocalResources.resumeURL(id))
+                if let index = self.jobs.firstIndex(where: { $0.id == id }), let asset = self.jobs[index].asset {
+                    self.jobs[index].status = .failed
+                    self.jobs[index].error = error.localizedDescription
+                    self.persist()
+                    do { try self.refreshFailed(id, asset: asset); return } catch { }
+                }
+            }
+
             // Save resume data first: it is what lets a cancelled transfer continue.
             if let resume = resume { try? resume.write(to: LocalResources.resumeURL(id), options: .atomic) }
             if job.status == .pausing || job.status == .paused { return }
@@ -2086,6 +2127,23 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 self.jobs[index].status = .paused
                 self.persist(); self.schedule()
                 return
+            }
+            AppLog.warn("download error \(error.domain) \(error.code) job=\(id.uuidString.prefix(8))")
+            if Self.isTransientNetworkError(error), (self.retryAttempts[id] ?? 0) < 2 {
+                self.retryAttempts[id, default: 0] += 1
+                if let index = self.jobs.firstIndex(where: { $0.id == id }), self.jobs[index].status != .paused {
+                    self.tasks.removeValue(forKey: id)
+                    self.progressPublishedAt.removeValue(forKey: id)
+                    self.jobs[index].status = .queued
+                    self.persist()
+                    let attempt = self.retryAttempts[id] ?? 1
+                    let delay = UInt64(attempt == 1 ? 2 : 6) * 1_000_000_000
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: delay)
+                        self.schedule()
+                    }
+                    return
+                }
             }
             if resume == nil { try? FileManager.default.removeItem(at: LocalResources.resumeURL(id)) }
             self.fail(id, error: error)

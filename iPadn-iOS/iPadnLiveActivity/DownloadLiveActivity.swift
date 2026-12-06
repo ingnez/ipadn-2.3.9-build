@@ -180,6 +180,8 @@ struct DownloadLiveActivity: Widget {
             }
             .padding(16)
             .activityBackgroundTint(nil)
+            // Tapping the Lock Screen card or Dynamic Island opens the downloads tab.
+            .widgetURL(URL(string: "ipadn://open?tab=downloads"))
         } dynamicIsland: { context in
             let state = context.state
             return DynamicIsland {

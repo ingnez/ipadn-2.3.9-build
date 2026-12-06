@@ -185,10 +185,20 @@ extension_id = uid("ExtensionTarget")
 extension_product = add("ExtensionProduct", "PBXFileReference", explicitFileType="wrapper.app-extension", includeInIndex="0", path="iPadnLiveActivity.appex", sourceTree="BUILT_PRODUCTS_DIR")
 objects[products]["children"].append(extension_product)
 extension_files, extension_sources = [], []
+# Activity attributes are shared: the app and the extension compile the same
+# file so a field added on one side can never drift from the other.
+SHARED_ACTIVITY_ATTRIBUTES = ["DownloadActivityAttributes.swift", "PairingActivityAttributes.swift"]
 for path in sorted((ROOT / "iPadnLiveActivity").glob("*.swift")):
+    if path.name in SHARED_ACTIVITY_ATTRIBUTES:
+        continue
     reference = add("ExtensionFile/" + path.name, "PBXFileReference", lastKnownFileType="sourcecode.swift", path=path.name, sourceTree="<group>")
     extension_files.append(reference)
     extension_sources.append(add("ExtensionBuild/" + path.name, "PBXBuildFile", fileRef=reference))
+for name in SHARED_ACTIVITY_ATTRIBUTES:
+    relative = "../iPadn/Services/" + name
+    reference = add("ExtensionFile/" + relative, "PBXFileReference", lastKnownFileType="sourcecode.swift", path=relative, sourceTree="<group>")
+    extension_files.append(reference)
+    extension_sources.append(add("ExtensionBuild/" + relative, "PBXBuildFile", fileRef=reference))
 extension_files.append(add("ExtensionInfoPlist", "PBXFileReference", lastKnownFileType="text.plist.xml", path="Info.plist", sourceTree="<group>"))
 # The extension runs in its own process and reads its own string catalog.
 extension_catalog = add("ExtensionFile/Localizable.xcstrings", "PBXFileReference", lastKnownFileType="text.json.xcstrings", path="Localizable.xcstrings", sourceTree="<group>")

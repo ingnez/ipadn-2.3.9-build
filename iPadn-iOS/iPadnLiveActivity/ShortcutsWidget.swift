@@ -43,10 +43,11 @@ private enum Shortcut: CaseIterable {
     }
     var url: URL {
         switch self {
-        case .search: return URL(string: "ipadn://open?tab=0")!
-        case .downloads: return URL(string: "ipadn://open?tab=1")!
-        case .purchased: return URL(string: "ipadn://open?tab=2")!
-        case .updates: return URL(string: "ipadn://open?tab=1&check=updates")!
+        // Semantic tab names: they survive tab reordering, unlike the old 0/1/2 indices.
+        case .search: return URL(string: "ipadn://open?tab=search")!
+        case .downloads: return URL(string: "ipadn://open?tab=downloads")!
+        case .purchased: return URL(string: "ipadn://open?tab=purchased")!
+        case .updates: return URL(string: "ipadn://open?tab=downloads&check=updates")!
         }
     }
 }

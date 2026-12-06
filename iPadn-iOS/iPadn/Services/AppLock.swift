@@ -61,7 +61,7 @@ final class AppLock: ObservableObject {
             object: nil,
             queue: .main
         ) { _ in
-            MainActor.assumeIsolated { _ = Self.refreshMethod() }
+            Task { @MainActor in _ = Self.refreshMethod() }
         }
     }
 

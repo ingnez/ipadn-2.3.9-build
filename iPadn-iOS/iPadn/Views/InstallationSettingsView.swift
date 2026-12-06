@@ -321,13 +321,19 @@ struct InstallationSettingsView: View {
     private func createLocalCertificate() {
         guard !busy else { return }; busy = true; working = .create
         UX.feedback()
+        // Custom host names go into the leaf's SAN so one profile covers them all.
+        let customHost = store.settings.localInstallHost
+        let extraHosts = (customHost.isEmpty || customHost == ManifestBuilder.defaultLocalHost) ? [] : [customHost]
         Task {
             defer { busy = false; working = nil }
             do {
-                let material = try await Task.detached(priority: .userInitiated) { try LocalInstallationIdentityFactory.create() }.value
+                let material = try await Task.detached(priority: .userInitiated) {
+                    try LocalInstallationIdentityFactory.create(extraHosts: extraHosts)
+                }.value
                 try await Task.detached(priority: .userInitiated) {
                     try InstallationCertificate.save(data: material.pkcs12, password: material.password,
-                        localRoot: material.rootCertificate, localIdentifier: material.identifier)
+                        localRoot: material.rootCertificate, localIdentifier: material.identifier,
+                        localCAKey: material.caKey)
                 }.value
                 store.installation.stopHosting(); store.settings.localInstallation = true; store.settings.localInstallHost = ManifestBuilder.defaultLocalHost
                 ManifestBuilder.invalidateLoopbackHostCache()

@@ -11,6 +11,9 @@ enum LocalInstallationIdentityFactory {
         let password: String
         let rootCertificate: Data
         let identifier: UUID
+        /// CA private key (PKCS#1) so the leaf certificate can be re-signed later
+        /// without asking the user to install a new root profile.
+        var caKey: Data? = nil
         func profile() throws -> Data {
             let root: [String: Any] = [
                 "PayloadType": "com.apple.security.root", "PayloadVersion": 1,
@@ -28,7 +31,7 @@ enum LocalInstallationIdentityFactory {
             ], format: .xml, options: 0)
         }
     }
-    static func create() throws -> Material {
+    static func create(extraHosts: [String] = []) throws -> Material {
         let ca = try key(), server = try key()
         let caPublic = try publicBytes(ca), serverPublic = try publicBytes(server)
         let identifier = UUID()
@@ -41,13 +44,14 @@ enum LocalInstallationIdentityFactory {
             authorityKey: caPublic)
         let serverCertificate = try certificate(publicKey: serverPublic, signingKey: ca, issuer: issuer, subject: subject,
             from: now.addingTimeInterval(-300), until: now.addingTimeInterval(365 * 86400), ca: false,
-            authorityKey: caPublic)
+            authorityKey: caPublic, extraHosts: extraHosts)
         let password = UUID().uuidString
         let keyInfo = DER.sequence([DER.integer(Data([0])), rsaAlgorithm, DER.value(0x04, try externalBytes(server))])
         let pfx = try pkcs12(privateKeyInfo: keyInfo, certificates: [serverCertificate, caCertificate], password: password)
         // Check the exact format through Apple's importer before saving anything.
         _ = try InstallationCertificate.importPKCS12(pfx, password: password)
-        return Material(pkcs12: pfx, password: password, rootCertificate: caCertificate, identifier: identifier)
+        return Material(pkcs12: pfx, password: password, rootCertificate: caCertificate, identifier: identifier,
+                        caKey: try externalBytes(ca))
     }
     /// PKCS#12 with the PKCS#8 key in a pkcs8ShroudedKeyBag
     /// (pbeWithSHAAnd3-KeyTripleDES-CBC; iOS 26 ignores unencrypted keyBags)
@@ -130,7 +134,8 @@ enum LocalInstallationIdentityFactory {
         return DER.value(generalized ? 0x18 : 0x17, Data(formatter.string(from: value).utf8))
     }
     private static func certificate(publicKey: Data, signingKey: SecKey, issuer: Data, subject: Data,
-                                    from: Date, until: Date, ca: Bool, authorityKey: Data) throws -> Data {
+                                    from: Date, until: Date, ca: Bool, authorityKey: Data,
+                                    extraHosts: [String] = []) throws -> Data {
         func ext(_ oid: String, _ body: Data, critical: Bool = false) -> Data {
             DER.sequence([DER.oid(oid)] + (critical ? [DER.value(0x01, Data([0xff]))] : []) + [DER.value(0x04, body)])
         }
@@ -142,8 +147,10 @@ enum LocalInstallationIdentityFactory {
         ]
         if !ca {
             extensions.append(ext("2.5.29.37", DER.sequence([DER.oid("1.3.6.1.5.5.7.3.1")])))
+            var hosts = ManifestBuilder.localHostNames
+            for host in extraHosts where !host.isEmpty && !hosts.contains(host) { hosts.append(host) }
             extensions.append(ext("2.5.29.17", DER.sequence([DER.value(0x87, Data([127, 0, 0, 1]))]
-                + ManifestBuilder.localHostNames.map { DER.value(0x82, Data($0.utf8)) })))
+                + hosts.map { DER.value(0x82, Data($0.utf8)) })))
         }
         let tbs = DER.sequence([DER.value(0xa0, DER.integer(Data([2]))), DER.integer(try random(16)),
             signatureAlgorithm, issuer, DER.sequence([time(from), time(until)]), subject,
@@ -237,5 +244,34 @@ private enum DER {
             output.append(contentsOf: bytes)
         }
         return value(0x06, output)
+    }
+
+    /// Re-signs the server certificate with the stored CA key: new SAN list, new
+    /// one-year leaf, same trusted root, so no profile reinstall is needed.
+    static func renewServerIdentity(caKey: Data, caCertificate: Data, identifier: UUID,
+                                    extraHosts: [String] = []) throws -> Material {
+        var error: Unmanaged<CFError>?
+        let attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeySizeInBits as String: 2048,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
+        ]
+        guard let ca = SecKeyCreateWithData(caKey as CFData, attributes as CFDictionary, &error) else {
+            throw ToolError.message(AppText.text("无法读取已保存的安装 CA 私钥"))
+        }
+        let server = try key()
+        let serverPublic = try publicBytes(server)
+        let issuer = name("iPadn Local CA " + String(identifier.uuidString.prefix(8)))
+        let subject = name("iPadn Local Installation")
+        let now = Date()
+        let serverCertificate = try certificate(publicKey: serverPublic, signingKey: ca, issuer: issuer, subject: subject,
+            from: now.addingTimeInterval(-300), until: now.addingTimeInterval(365 * 86400), ca: false,
+            authorityKey: try publicBytes(ca), extraHosts: extraHosts)
+        let password = UUID().uuidString
+        let keyInfo = DER.sequence([DER.integer(Data([0])), rsaAlgorithm, DER.value(0x04, try externalBytes(server))])
+        let pfx = try pkcs12(privateKeyInfo: keyInfo, certificates: [serverCertificate, caCertificate], password: password)
+        _ = try InstallationCertificate.importPKCS12(pfx, password: password)
+        return Material(pkcs12: pfx, password: password, rootCertificate: caCertificate,
+                        identifier: identifier, caKey: caKey)
     }
 }
