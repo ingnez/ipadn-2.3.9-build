@@ -1,0 +1,5 @@
+# The 2.3.9 source archive shipped with CRLF line endings; shell scripts
+# with a CRLF shebang or `set -o pipefail\r` fail on macOS runners.
+*.sh text eol=lf
+*.yml text eol=lf
+*.py text eol=lf
