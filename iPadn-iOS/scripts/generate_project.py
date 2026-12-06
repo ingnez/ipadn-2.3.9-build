@@ -33,7 +33,14 @@ def build(name, settings):
     return add(name, "XCBuildConfiguration", buildSettings=settings, name=name.rsplit("/", 1)[-1])
 
 def configs(name, base, release_extra=None):
-    debug = build(name + "/Debug", {**base, "SWIFT_OPTIMIZATION_LEVEL": "-Onone", "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "DEBUG $(inherited)", "ONLY_ACTIVE_ARCH": "YES", "ENABLE_TESTABILITY": "YES"})
+    # Keep a target's own conditions (the Live Activity extension marks its copy
+    # of the shared pause intent) when adding DEBUG for the Debug build.
+    debug_conditions = base.get("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "$(inherited)")
+    if "$(inherited)" in debug_conditions:
+        debug_conditions = debug_conditions.replace("$(inherited)", "DEBUG $(inherited)")
+    else:
+        debug_conditions += " DEBUG $(inherited)"
+    debug = build(name + "/Debug", {**base, "SWIFT_OPTIMIZATION_LEVEL": "-Onone", "SWIFT_ACTIVE_COMPILATION_CONDITIONS": debug_conditions, "ONLY_ACTIVE_ARCH": "YES", "ENABLE_TESTABILITY": "YES"})
     release = build(name + "/Release", {**base, "SWIFT_OPTIMIZATION_LEVEL": "-O", **(release_extra or {})})
     return add(name + "/ConfigList", "XCConfigurationList", buildConfigurations=[debug, release], defaultConfigurationIsVisible="0", defaultConfigurationName="Release")
 
