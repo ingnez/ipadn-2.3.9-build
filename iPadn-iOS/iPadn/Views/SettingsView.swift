@@ -2,6 +2,9 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
+#if canImport(TestFlightKit)
+import TestFlightKit
+#endif
 
 struct SettingsView: View {
     /// Settings are grouped into pages, like the system's Settings app, so
@@ -131,9 +134,12 @@ struct SettingsView: View {
                 Stepper("同时下载：\(store.settings.maxConcurrentDownloads)", value: $store.settings.maxConcurrentDownloads, in: 1...6)
                 Stepper("等待任务上限：\(store.settings.maxQueuedDownloads)", value: $store.settings.maxQueuedDownloads, in: 1...100)
                 Toggle("下载完成通知", isOn: $store.settings.notifications)
+                    .compatibleOnChange(of: store.settings.notifications) { on in
+                        if on { AppNotifications.requestAuthorization(options: [.alert, .sound, .badge]) }
+                    }
                 Toggle("新版本提醒", isOn: $store.settings.updateNotifications)
                     .compatibleOnChange(of: store.settings.updateNotifications) { on in
-                        if on { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in } }
+                        if on { AppNotifications.requestAuthorization(options: [.alert, .sound]) }
                     }
                 Toggle("仅使用 Wi‑Fi 下载", isOn: $store.settings.wifiOnlyDownloads)
                     .accessibilityIdentifier("settings.wifi-only")
@@ -147,8 +153,6 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.auto-install")
                 Toggle("实时活动显示下载进度", isOn: $store.settings.downloadLiveActivity)
                     .accessibilityIdentifier("settings.download-activity")
-                Toggle("搜索时优先显示已下架应用", isOn: $store.settings.prioritizeDelistedSearchResults)
-                    .accessibilityIdentifier("settings.prioritize-delisted-search")
                 Toggle("兼容下载模式", isOn: $store.settings.compatibleDownloadMode)
                 if store.downloads.backgroundDownloadsUnavailable && !store.settings.compatibleDownloadMode && !InstallLog.insideLiveContainer {
                     Button(AppText.text("重新尝试后台下载")) { store.downloads.retryBackgroundDownloads(); store.infoMessage = AppText.text("下一个下载任务会重新尝试后台下载") }
@@ -160,7 +164,6 @@ struct SettingsView: View {
                     Text("关闭「新版本提醒」后，下载页不再显示新版本提示，也不发送通知。")
                     Text("开启「仅使用 Wi‑Fi 下载」后，只有蜂窝数据时下载会暂停排队，连上 Wi‑Fi 后自动继续。「下载完成后自动安装」使用原生安装时会在后台直接安装，不需要确认（LocalDevVPN 需保持连接）；其他安装方式会在 iPadn 打开时弹出安装。")
                     Text("下载时在锁定屏幕和灵动岛显示进度。iPadn 在后台时按测得的速度估算进度，回到 iPadn 后更新为实际进度。")
-                    Text("开启「搜索时优先显示已下架应用」后，关键词搜索会优先将已确认下架并匹配关键词的应用排在结果前排；关闭后恢复原有搜索排序。")
                     if InstallLog.insideLiveContainer {
                         Text("在 LiveContainer 中运行时已自动改用应用内下载，下载时请保持 iPadn 在前台。")
                     } else if store.downloads.backgroundDownloadsUnavailable && !store.settings.compatibleDownloadMode {
@@ -231,6 +234,8 @@ struct SettingsView: View {
                 }
                 Toggle("在搜索页显示「发现」", isOn: $store.settings.showDiscover.animation())
                     .accessibilityIdentifier("settings.show-discover")
+                Toggle("搜索时优先显示已下架应用", isOn: $store.settings.prioritizeDelistedSearchResults)
+                    .accessibilityIdentifier("settings.prioritize-delisted-search")
                 Toggle("显示应用预览图", isOn: $store.settings.showAppScreenshots.animation())
                     .accessibilityIdentifier("settings.show-screenshots")
                 Toggle("显示应用评论", isOn: $store.settings.showAppReviews.animation())
@@ -248,6 +253,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.account-name-order")
             } header: { Text("搜索与外观") } footer: {
                 VStack(alignment: .leading, spacing: 6) {
+                    Text("开启「搜索时优先显示已下架应用」后，关键词搜索会优先将已确认下架并匹配关键词的应用排在结果前排；关闭后恢复原有搜索排序。")
                     Text("关闭后，应用详情页将隐藏预览图或评论区块并停止请求对应额外资源，应用基本信息与开发者信息不受影响。")
                     Text("关闭「显示历史版本图标」可跳过读取历史版本图标以节省流量和加载时间；已缓存的图标文件仍会保留。")
                 }
@@ -385,6 +391,50 @@ struct SettingsView: View {
             } header: { Text("备份") } footer: {
                 Text("导出或恢复应用设置、版本来源、关注与应用记录、最近搜索，以及全部 Apple 账号资料、Cookie、登录令牌、密码与设备凭证。导出时可设置密码加密或直接明文导出，不包含已下载的安装包。")
             }
+            Section("签名与诊断") {
+                if let profile = SigningCapability.profile {
+                    LabeledContent("签名类型") {
+                        Text(profile.provisionsAllDevices ? "企业 / 通用签名" : (profile.getTaskAllow ? "开发签名" : "分发签名"))
+                            .foregroundStyle(.secondary)
+                    }
+                    if let expiration = profile.expirationDate, let days = profile.daysRemaining {
+                        LabeledContent("描述文件剩余有效期") {
+                            if days < 0 {
+                                Text("已过期")
+                                    .foregroundStyle(.red)
+                            } else if days == 0 {
+                                let hours = max(1, profile.hoursRemaining() ?? 1)
+                                Text("不足 1 天（约 \(hours) 小时）")
+                                    .foregroundStyle(.orange)
+                            } else if days <= 2 {
+                                Text("剩余 \(days) 天")
+                                    .foregroundStyle(.orange)
+                            } else {
+                                Text("剩余 \(days) 天")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .accessibilityIdentifier("settings.signing.remaining")
+                        LabeledContent("到期时间") {
+                            Text(expiration.formatted(date: .abbreviated, time: .shortened))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    LabeledContent("调试权限 (get-task-allow)") {
+                        Text(profile.getTaskAllow ? "已启用" : "未启用")
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    LabeledContent("签名描述文件") {
+                        Text("未检测到（免签或永久签名）")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                LabeledContent("共享容器 (App Group)") {
+                    Text(SigningCapability.state.isAvailable ? "可用" : "未授予")
+                        .foregroundStyle(.secondary)
+                }
+            }
             Section("维护") {
                 NavigationLink(value: AccountRoute.storage) { Label("存储空间", systemImage: "internaldrive") }
                     .accessibilityIdentifier("settings.storage")
@@ -421,6 +471,22 @@ struct SettingsView: View {
                 }
                 .padding(.vertical, 2)
                 .accessibilityElement(children: .combine)
+                if let profile = SigningCapability.profile, profile.isExpiringSoon, let days = profile.daysRemaining {
+                    NavigationLink(value: AccountRoute.settings(.maintenance)) {
+                        let detail: String = {
+                            if days < 0 { return AppText.text("描述文件已过期，请尽快重签") }
+                            if days == 0 {
+                                let hours = max(1, profile.hoursRemaining() ?? 1)
+                                return AppText.text("签名证书约 \(hours) 小时后过期，建议尽快重签或导出备份")
+                            }
+                            return AppText.text("签名证书将在 \(days) 天后过期，建议尽快重签或导出备份")
+                        }()
+                        Label(detail, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .font(.subheadline)
+                    }
+                    .accessibilityIdentifier("settings.signing.expiring-warning")
+                }
                 if let update = store.appUpdate {
                     NavigationLink(value: AccountRoute.appUpdate) {
                         Label("iPadn \(update.version) 可以更新", systemImage: "arrow.down.app.fill")
@@ -496,9 +562,10 @@ struct SettingsView: View {
                 BackupExportSheet(
                     accountCount: store.apple.accounts.count,
                     signedInCount: store.apple.accounts.filter(\.hasValidSession).count,
+                    hasAccountCredentials: store.apple.accounts.contains { $0.hasValidSession || !$0.cookie.isEmpty || !$0.password.isEmpty },
                     deviceGUID: store.apple.guid,
-                    onExport: { password in
-                        try store.exportBackup(password: password)
+                    onExport: { password, includeCredentials in
+                        try await store.exportBackup(password: password, includeCredentials: includeCredentials)
                     },
                     onPreparedFile: { url in
                         pendingExportURL = url
@@ -534,7 +601,7 @@ struct SettingsView: View {
             case .encryptedBackup(_, let encryptedData):
                 EncryptedBackupPasswordSheet(
                     onUnlock: { password in
-                        let preview = try store.decryptAndPreviewBackup(data: encryptedData, password: password)
+                        let preview = try await store.decryptAndPreviewBackup(data: encryptedData, password: password)
                         pendingDecryptedPreview = preview
                         activeSheet = nil
                     },

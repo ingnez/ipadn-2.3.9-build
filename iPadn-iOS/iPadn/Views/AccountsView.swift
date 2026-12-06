@@ -229,7 +229,7 @@ private struct AccountsListContent: View {
                          : "点按切换下载账号，侧滑移除。")
                 }
             }
-            Section {
+            Section("工具") {
                 if InstalledAppsView.isSupported {
                     NavigationLink(value: AccountRoute.installedApps) { Label("本机应用", systemImage: "iphone") }
                         .accessibilityIdentifier("accounts.installed-apps")
@@ -238,6 +238,10 @@ private struct AccountsListContent: View {
                 }
                 NavigationLink(value: AccountRoute.testFlight) { Label("TestFlight", systemImage: "airplane") }
                     .accessibilityIdentifier("account.testflight")
+                NavigationLink(value: AccountRoute.installation) { Label("安装设置", systemImage: "arrow.down.app") }
+                    .accessibilityIdentifier("accounts.installation")
+            }
+            Section {
                 NavigationLink(value: AccountRoute.settings(.root)) {
                     AccountSettingsRow(store: store)
                 }

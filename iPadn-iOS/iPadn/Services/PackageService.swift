@@ -174,9 +174,14 @@ enum PackageService {
 
     static func finish(staging: URL, id: UUID, asset: DownloadAsset?) throws -> (String, StoreApp) {
         let working = LocalResources.support.appendingPathComponent("\(id.uuidString).working.ipa")
+        let workingName = working.lastPathComponent
+        DownloadManager.activeTempFiles.withLock { _ = $0.insert(workingName) }
+        defer {
+            try? FileManager.default.removeItem(at: working)
+            DownloadManager.activeTempFiles.withLock { _ = $0.remove(workingName) }
+        }
         try? FileManager.default.removeItem(at: working)
         try FileManager.default.copyItem(at: staging, to: working)
-        defer { try? FileManager.default.removeItem(at: working) }
         var stagingMetadata: [String: Any]?
         if let asset = asset {
             guard let sinf = asset.sinf, !sinf.isEmpty, let metadata = asset.metadata else {

@@ -48,6 +48,7 @@ struct DownloadsView: View {
     @State private var pendingStart: UUID?
     @State private var pendingLibrary = false
     @State private var pendingAddLink = false
+    @State private var pendingAccountRoute: AccountRoute?
     @State private var pendingActionError: String?
     #if canImport(TestFlightKit)
     @ObservedObject private var tfProducts = TFProductIndex.shared
@@ -263,6 +264,15 @@ struct DownloadsView: View {
                 },
                 onLink: {
                     pendingAddLink = true
+                    showingActions = false
+                },
+                showWiFiTransfer: InstalledAppsView.isSupported,
+                onWiFiTransfer: {
+                    pendingAccountRoute = .wifiTransfer
+                    showingActions = false
+                },
+                onInstallationSettings: {
+                    pendingAccountRoute = .installation
                     showingActions = false
                 },
                 onPauseAll: {
@@ -501,6 +511,12 @@ struct DownloadsView: View {
         if pendingAddLink {
             pendingAddLink = false
             addLink = true
+            return
+        }
+        if let route = pendingAccountRoute {
+            pendingAccountRoute = nil
+            store.selectTab(.accounts)
+            store.accountNav.setRoutes([route])
             return
         }
         guard store.settings.proMode else {
@@ -1770,6 +1786,9 @@ private struct AddDownloadSheet: View {
     let proMode: Bool
     let onPackages: () -> Void
     let onLink: () -> Void
+    let showWiFiTransfer: Bool
+    let onWiFiTransfer: () -> Void
+    let onInstallationSettings: () -> Void
     let onPauseAll: () -> Void
     let onResumeAll: () -> Void
     let onError: (String) -> Void
@@ -1804,6 +1823,21 @@ private struct AddDownloadSheet: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("downloads.decrypt-import")
                 }
+                Divider()
+                if showWiFiTransfer {
+                    Button(action: onWiFiTransfer) {
+                        Label("Wi‑Fi 传输", systemImage: "laptopcomputer.and.arrow.down")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("downloads.wifi-transfer")
+                }
+                Button(action: onInstallationSettings) {
+                    Label("安装设置", systemImage: "arrow.down.app")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("downloads.installation-settings")
                 if hasActiveJobs {
                     Divider()
                     Button("暂停全部", systemImage: "pause.circle", action: onPauseAll)
@@ -1818,7 +1852,7 @@ private struct AddDownloadSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .compatibleScrollBounce()
-        .presentationDetents([.height(hasActiveJobs ? 380 : 260), .large])
+        .presentationDetents([.height(hasActiveJobs ? 480 : (showWiFiTransfer ? 370 : 320)), .large])
         .presentationDragIndicator(.visible)
         .sheet(item: $picker) { kind in
             PackageDocumentPicker { result in

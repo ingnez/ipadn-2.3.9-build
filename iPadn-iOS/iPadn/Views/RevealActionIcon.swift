@@ -231,6 +231,10 @@ actor RevealAnimationLibrary {
         return await task.value
     }
 
+    static func cached(_ kind: RevealAnimationKind) -> PreparedRevealAnimation? {
+        cacheValue(kind)
+    }
+
     private static func cacheValue(_ kind: RevealAnimationKind) -> PreparedRevealAnimation? {
         cache.lock.lock()
         defer { cache.lock.unlock() }

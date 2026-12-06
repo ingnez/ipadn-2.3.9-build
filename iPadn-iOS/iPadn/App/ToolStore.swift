@@ -541,10 +541,10 @@ final class ToolStore: ObservableObject {
         }
         if ["https://api.scripting.fun/ipa-plist", "https://xiaobai.app/install"].contains(settings.plistServer) { settings.plistServer = "" }
         downloads.configure(settings)
-        // Restore the decryption log once per process; runs that did not survive
-        // the last launch are re-labelled "interrupted" there.
-        DecryptRecordStore.shared.load()
-        FairPlayDecryptor.cleanupStaleStaging()
+        // Restore the decryption log and clean stale FairPlay staging off the main thread
+        // so cold launch does not block first-frame rendering.
+        Task { await DecryptRecordStore.shared.loadAsync() }
+        Task.detached(priority: .utility) { FairPlayDecryptor.cleanupStaleStaging() }
         apple.$activeID.dropFirst().removeDuplicates().sink { [weak self] id in
             guard let self else { return }
             self.ownedRevision = UUID()
@@ -1375,6 +1375,8 @@ final class ToolStore: ObservableObject {
         let shown = lines.prefix(4).joined(separator: "\n")
         content.body = lines.count > 4 ? shown + "\n" + AppText.text("等") : shown
         content.sound = .default
+        let watchRoute = events.count == 1 ? "search:\(events[0].app.id)" : "search"
+        content.userInfo = [AppNotifications.routeKey: watchRoute]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "watch-" + UUID().uuidString, content: content, trigger: nil))
     }
 
@@ -2535,7 +2537,9 @@ final class ToolStore: ObservableObject {
             ? AppText.text("打开 iPadn，在「设置」中查看更新内容并下载新版本。")
             : AppText.text("打开 iPadn，在「设置」中查看更新内容并前往爱发电获取新版本。")
         content.sound = .default
+        content.userInfo = [AppNotifications.routeKey: "appUpdate"]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "app-update-" + release.version, content: content, trigger: nil))
+        updateNotificationBadge()
     }
 
     /// Whether each purchase is still on sale in the account's storefront
@@ -2633,7 +2637,15 @@ final class ToolStore: ObservableObject {
         let list = names.joined(separator: AppText.text("、")) + (fresh.count > 3 ? AppText.text(" 等") : "")
         content.body = AppText.text("\(list)。打开 iPadn 下载新版本。")
         content.sound = .default
+        content.userInfo = [AppNotifications.routeKey: "updates"]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "update-" + UUID().uuidString, content: content, trigger: nil))
+        updateNotificationBadge()
+    }
+
+    private func updateNotificationBadge() {
+        guard !LocalResources.isPreview, UIApplication.shared.applicationState != .active else { return }
+        let count = availableUpdates.count + (appUpdate != nil ? 1 : 0)
+        AppNotifications.updateBadgeCount(count)
     }
 
     /// Downloads the store's current version of a finished download.
@@ -3154,7 +3166,12 @@ final class ToolStore: ObservableObject {
         } else if url.scheme?.lowercased() == "ipadn" {
             let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let items = components?.queryItems ?? []
-            if url.host?.lowercased() == "open", let value = items.first(where: { $0.name == "tab" })?.value {
+            if url.host?.lowercased() == "open", let page = items.first(where: { $0.name == "page" })?.value {
+                if page == "appUpdate" {
+                    selectTab(.accounts)
+                    if accountNav.routes.last != .appUpdate { accountNav.push(.appUpdate) }
+                }
+            } else if url.host?.lowercased() == "open", let value = items.first(where: { $0.name == "tab" })?.value {
                 // Widget shortcuts: support semantic TabIDs and legacy 0..3 indices.
                 let legacyOrder: [TabID] = [.search, .downloads, .purchased, .accounts]
                 if let id = TabID(rawValue: value), tabOrder.contains(id) {
@@ -3184,12 +3201,21 @@ final class ToolStore: ObservableObject {
     }
 
     /// Writes settings, followed apps with their price records, kept
-    /// versions, recent searches, full Apple account sessions (including cookies/tokens/passwords),
-    /// device GUID, and StoreProof records to a file (optionally password-encrypted with AES-256-GCM).
-    func exportBackup(password: String? = nil) throws -> URL {
-        let flushedAccounts = apple.flushedAccountsForBackup()
-        let sessions = AccountBackupService.sessions(from: flushedAccounts)
-        let proofs = StoreProofStore.load().filter { !$0.value.identifier.isEmpty }
+    /// versions, recent searches, and optionally full Apple account sessions (including cookies/tokens/passwords),
+    /// device GUID, and StoreProof records to a file (password-encrypted with AES-256-GCM when required or supplied).
+    func exportBackup(
+        password: String? = nil,
+        includeCredentials: Bool = true,
+        allowPlaintextCredentials: Bool = false
+    ) async throws -> URL {
+        let flushedAccounts = includeCredentials ? apple.flushedAccountsForBackup() : []
+        let sessions = includeCredentials ? AccountBackupService.sessions(from: flushedAccounts) : []
+        let proofs = includeCredentials ? StoreProofStore.load().filter { !$0.value.identifier.isEmpty } : [:]
+        let effectivePassword = (password?.isEmpty == false) ? password : nil
+        let containsAccountCredentials = sessions.contains(where: \.hasAnyCredential)
+        if includeCredentials && containsAccountCredentials && effectivePassword == nil && !allowPlaintextCredentials {
+            throw AccountBackupError.emptyPassword
+        }
         let backup = AppBackup(
             settings: settings,
             favorites: favorites,
@@ -3198,21 +3224,23 @@ final class ToolStore: ObservableObject {
             searchHistory: searchHistory,
             accountSessions: sessions.isEmpty ? nil : sessions,
             preferredActiveAccountID: sessions.isEmpty ? nil : apple.activeID,
-            deviceGUID: apple.guid,
+            deviceGUID: includeCredentials ? apple.guid : nil,
             storeProofRecords: proofs.isEmpty ? nil : proofs
         )
         let plainData = try backup.encoded()
-        let outputData: Data
-        if let password, !password.isEmpty {
-            outputData = try BackupCrypto.encrypt(plainData, password: password)
-        } else {
-            outputData = plainData
-        }
-        let day = Date().formatted(.iso8601.year().month().day())
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("iPadn-Backup-\(day)-\(UUID().uuidString.prefix(8)).json")
-        try outputData.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        return url
+        return try await Task.detached(priority: .userInitiated) {
+            let outputData: Data
+            if let effectivePassword {
+                outputData = try BackupCrypto.encrypt(plainData, password: effectivePassword)
+            } else {
+                outputData = plainData
+            }
+            let day = Date().formatted(.iso8601.year().month().day())
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("iPadn-Backup-\(day)-\(UUID().uuidString.prefix(8)).json")
+            try outputData.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return url
+        }.value
     }
 
     func previewBackup(data rawData: Data) throws -> BackupInspectResult {
@@ -3226,8 +3254,10 @@ final class ToolStore: ObservableObject {
         return .ready(try inspectPlainBackup(data: data, wasEncrypted: false))
     }
 
-    func decryptAndPreviewBackup(data: Data, password: String) throws -> UnifiedBackupPreview {
-        let decrypted = try BackupCrypto.decrypt(data, password: password)
+    func decryptAndPreviewBackup(data: Data, password: String) async throws -> UnifiedBackupPreview {
+        let decrypted = try await Task.detached(priority: .userInitiated) {
+            try BackupCrypto.decrypt(data, password: password)
+        }.value
         return try inspectPlainBackup(data: AccountProfileBackup.stripUTF8BOM(from: decrypted), wasEncrypted: true)
     }
 
@@ -3429,6 +3459,19 @@ final class ToolStore: ObservableObject {
         let installLog = InstallLog.shared.text.isEmpty ? "(empty)" : cleanLines(InstallLog.shared.text)
         let installMode: String = settings.nativeInstallation ? "native" : (settings.automaticInstallation ? "one-tap" : (settings.localInstallation ? "local certificate" : "proxy"))
         let appVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+        let signingSummary: String = {
+            let groupFlag = SigningCapability.state.isAvailable ? "yes" : "no"
+            guard let profile = SigningCapability.profile else {
+                return "none, app-group=\(groupFlag)"
+            }
+            let remaining: String
+            if let days = profile.daysRemaining {
+                remaining = days < 0 ? "expired" : "\(days)d"
+            } else {
+                remaining = "unknown"
+            }
+            return "expires=\(remaining), get-task-allow=\(profile.getTaskAllow ? "yes" : "no"), enterprise=\(profile.provisionsAllDevices ? "yes" : "no"), app-group=\(groupFlag)"
+        }()
         let lines: [String] = [
             "iPadn " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""), "Platform: \(settings.store.platform.title)", "Region: \(settings.store.country)",
             "Jobs: \(downloads.jobs.count)", "Concurrent limit: \(settings.maxConcurrentDownloads)",
@@ -3436,12 +3479,14 @@ final class ToolStore: ObservableObject {
             "Task states: " + downloads.jobs.map { "\($0.id.uuidString.prefix(8)): \($0.status.rawValue)" }.joined(separator: ", "),
             "Installation: " + installMode,
             "Native installer: " + (NativeInstaller.isAvailable ? "linked" : "not linked") + ", pairing file: " + (NativeInstaller.hasPairingFile ? "yes" : "no"),
+            "Signing profile: " + signingSummary,
             "Runs inside LiveContainer: " + (InstallLog.insideLiveContainer ? "yes" : "no"),
             "Proxy or VPN on: " + (LocalHostRecord.proxyOrVPNActive ? "yes" : "no"),
             "iOS " + UIDevice.current.systemVersion,
             "Last login (metadata only):", cleanLines(apple.loginDiagnostic),
             "Last update check (metadata only):", cleanLines(appUpdateDiagnostic),
             "Recent request failures (metadata only):", cleanLines(RequestFailureLog.text),
+            "Crash & hang diagnostics (MetricKit / launch sentinel):", cleanLines(CrashDiagnosticsMonitor.shared.diagnosticsSummary()),
             "Installation server log:", installLog,
             "Contains no credentials, cookies, Apple account names or download URLs."
         ]

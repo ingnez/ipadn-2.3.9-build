@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 #if canImport(TestFlightKit)
 import TestFlightKit
 #endif
@@ -53,10 +54,15 @@ enum AppContainer {
     }()
 }
 
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        if !LocalResources.isPreview { UpdateCheckScheduler.register() }
+        if !LocalResources.isPreview {
+            CrashDiagnosticsMonitor.shared.start()
+            UNUserNotificationCenter.current().delegate = self
+            AppNotifications.registerCategories()
+            UpdateCheckScheduler.register()
+        }
         #if DEBUG
         // FairPlay research build: headless lab, see FairPlayLab.swift.
         // Debug only: a Release build must contain no research launch switches.
@@ -91,6 +97,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         }
         return true
     }
+    func applicationWillTerminate(_ application: UIApplication) {
+        CrashDiagnosticsMonitor.shared.markCleanTermination()
+    }
+
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
         #if canImport(TestFlightKit)
@@ -102,6 +112,53 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         guard identifier == DownloadManager.sessionID else { completionHandler(); return }
         MainActor.assumeIsolated {
             AppContainer.shared.downloads.handleBackgroundEvents(completionHandler: completionHandler)
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let actionID = response.actionIdentifier
+        let userInfo = response.notification.request.content.userInfo
+        let route = userInfo[AppNotifications.routeKey] as? String
+        let jobIDString = userInfo[AppNotifications.jobIDKey] as? String
+        Task { @MainActor in
+            defer { completionHandler() }
+            guard !LocalResources.isPreview else { return }
+            let store = AppContainer.shared
+            if actionID == AppNotifications.retryDownloadAction,
+               let jobIDString,
+               let jobID = UUID(uuidString: jobIDString) {
+                await store.downloads.loaded()
+                if let job = store.downloads.jobs.first(where: { $0.id == jobID }), job.status == .failed {
+                    let hasResume = FileManager.default.fileExists(atPath: LocalResources.resumeURL(jobID).path)
+                    if !hasResume && job.asset != nil {
+                        do {
+                            try await store.refreshDownload(job, switchToDownloadsTab: false)
+                        } catch {
+                            store.downloads.resume(jobID)
+                        }
+                    } else {
+                        store.downloads.resume(jobID)
+                    }
+                }
+                return
+            }
+            if actionID == UNNotificationDefaultActionIdentifier,
+               let route,
+               let url = AppNotifications.url(for: route) {
+                store.receiveExternalURL(url)
+            }
         }
     }
 }
@@ -172,6 +229,7 @@ struct iPadnApp: App {
         .onChange(of: scenePhase) { phase in
             if !LocalResources.isPreview { AppLock.shared.sceneChanged(to: phase) }
             if phase == .active {
+                if !LocalResources.isPreview { AppNotifications.clearBadge() }
                 ManifestBuilder.invalidateLoopbackHostCache()
                 RemotePairingPort.invalidateCache()
                 store.importPendingInboxFiles()

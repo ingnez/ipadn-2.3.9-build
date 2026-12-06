@@ -42,16 +42,46 @@ final class DecryptRecordStore: ObservableObject {
     func load() {
         guard !loaded else { return }
         loaded = true
-        guard let data = try? Data(contentsOf: storeURL) else { return }
+        guard let result = Self.readFromDisk(storeURL: storeURL, limit: limit) else { return }
+        applyLoaded(result.records, needsPersist: result.needsPersist)
+    }
+
+    func loadAsync() async {
+        guard !loaded else { return }
+        loaded = true
+        let url = storeURL
+        let maxRecords = limit
+        let result = await Task.detached(priority: .utility) {
+            Self.readFromDisk(storeURL: url, limit: maxRecords)
+        }.value
+        guard let result else { return }
+        applyLoaded(result.records, needsPersist: result.needsPersist)
+    }
+
+    private func applyLoaded(_ decoded: [DecryptRecord], needsPersist: Bool) {
+        if records.isEmpty {
+            records = decoded
+        } else {
+            let existingIDs = Set(records.map(\.id))
+            var merged = records + decoded.filter { !existingIDs.contains($0.id) }
+            merged.sort { $0.startedAt > $1.startedAt }
+            records = Array(merged.prefix(limit))
+        }
+        invalidateFileCaches()
+        if needsPersist { persist() }
+    }
+
+    nonisolated private static func readFromDisk(storeURL: URL, limit: Int) -> (records: [DecryptRecord], needsPersist: Bool)? {
+        guard let data = try? Data(contentsOf: storeURL) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard var decoded = try? decoder.decode([DecryptRecord].self, from: data) else {
             // Keep the broken file for inspection, start clean rather than
             // showing half-decoded data.
-            try? fileManager.moveItem(at: storeURL,
-                                      to: storeURL.deletingLastPathComponent()
-                                          .appendingPathComponent("fairplay-records.corrupt.json"))
-            return
+            try? FileManager().moveItem(at: storeURL,
+                                        to: storeURL.deletingLastPathComponent()
+                                            .appendingPathComponent("fairplay-records.corrupt.json"))
+            return nil
         }
         // A run cannot survive the process: never present it as still running.
         var needsPersist = false
@@ -69,9 +99,7 @@ final class DecryptRecordStore: ObservableObject {
         }
         decoded.sort { $0.startedAt > $1.startedAt }
         if decoded.count > limit { needsPersist = true }
-        records = Array(decoded.prefix(limit))
-        invalidateFileCaches()
-        if needsPersist { persist() }
+        return (Array(decoded.prefix(limit)), needsPersist)
     }
 
     // MARK: - queries

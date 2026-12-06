@@ -287,6 +287,7 @@ struct RootView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var vectorTabBarUnavailable = false
+    @State private var vectorTabBarReady = false
     private struct Destination {
         let id: TabID
         let title: LocalizedStringKey
@@ -401,7 +402,7 @@ struct RootView: View {
                         selectedID: tabs.id,
                         reduceMotion: reduceMotion,
                         kinds: destinations.map(\.kind),
-                        enableVectorIcons: !vectorTabBarUnavailable,
+                        enableVectorIcons: !vectorTabBarUnavailable && vectorTabBarReady,
                         onVectorFallback: { vectorTabBarUnavailable = true }
                     )
                 }
@@ -421,6 +422,19 @@ struct RootView: View {
             guard loaded, !seededCompletedPackages else { return }
             completedPackageIDs = Set(downloads.jobs.filter { $0.status == .completed }.map(\.id))
             seededCompletedPackages = true
+        }
+        .task {
+            guard !vectorTabBarUnavailable, !vectorTabBarReady else { return }
+            let tabKinds: [RevealAnimationKind] = [.tabSearch, .tabDownloads, .tabPackages, .tabPurchased, .tabAccount]
+            var loadedAny = false
+            for kind in tabKinds {
+                if await RevealAnimationLibrary.shared.load(kind) != nil {
+                    loadedAny = true
+                }
+            }
+            if loadedAny {
+                vectorTabBarReady = true
+            }
         }
         .task {
             #if DEBUG
@@ -589,7 +603,7 @@ struct RootView: View {
         }
     }
     @ViewBuilder private func tabLabel(_ item: Destination) -> some View {
-        if !vectorTabBarUnavailable, RevealAnimationLibrary.syncLoad(item.kind) != nil {
+        if !vectorTabBarUnavailable, vectorTabBarReady, RevealAnimationLibrary.cached(item.kind) != nil {
             Label { Text(item.title) } icon: { Image(uiImage: TabVectorIconView.placeholderImage) }
         } else {
             Label(item.title, systemImage: item.symbol)
@@ -920,7 +934,7 @@ private final class TabVectorIconView: UIView {
         isAccessibilityElement = false
         clipsToBounds = false
         layer.addSublayer(stage)
-        if let loaded = RevealAnimationLibrary.syncLoad(kind) {
+        if let loaded = RevealAnimationLibrary.cached(kind) {
             prepared = loaded
             shapes = loaded.makeShapeLayers(color: resolvedColor(), into: stage)
             loaded.applyFrame(last: true, to: shapes)
@@ -1369,7 +1383,7 @@ struct TabReselectScroll: UIViewRepresentable {
               let items = bar.items, items.count == kinds.count else {
             return .deferred
         }
-        let expectedSlots = kinds.filter { RevealAnimationLibrary.syncLoad($0) != nil }.count
+        let expectedSlots = kinds.filter { RevealAnimationLibrary.cached($0) != nil }.count
         guard expectedSlots > 0 else {
             removeVectorIcons(in: bar)
             return .unsupportedHierarchy
@@ -1382,7 +1396,7 @@ struct TabReselectScroll: UIViewRepresentable {
         var attachedSlots = 0
         for (index, imageViews) in columns.enumerated() {
             let kind = kinds[index]
-            guard RevealAnimationLibrary.syncLoad(kind) != nil else { continue }
+            guard RevealAnimationLibrary.cached(kind) != nil else { continue }
             var slotReady = false
             for imageView in imageViews {
                 imageView.clipsToBounds = false

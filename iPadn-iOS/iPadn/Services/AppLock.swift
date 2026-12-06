@@ -11,16 +11,30 @@ final class AppLock: ObservableObject {
 
     enum Method { case faceID, touchID, passcode, unavailable }
 
-    /// How this device can confirm its owner.
+    private static var cachedMethod: Method?
+
+    /// How this device can confirm its owner (cached; refreshed on didBecomeActive).
     static var method: Method {
+        if let cached = cachedMethod { return cached }
+        return refreshMethod()
+    }
+
+    @discardableResult
+    static func refreshMethod() -> Method {
         let context = LAContext()
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else { return .unavailable }
-        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
-        switch context.biometryType {
-        case .faceID: return .faceID
-        case .touchID: return .touchID
-        default: return .passcode
+        let resolved: Method
+        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) {
+            _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+            switch context.biometryType {
+            case .faceID: resolved = .faceID
+            case .touchID: resolved = .touchID
+            default: resolved = .passcode
+            }
+        } else {
+            resolved = .unavailable
         }
+        cachedMethod = resolved
+        return resolved
     }
 
     static var unlockTitle: LocalizedStringKey {
@@ -39,6 +53,17 @@ final class AppLock: ObservableObject {
     private var enabled = false
     private var delay: TimeInterval = 0
     private var appearance = "system"
+    private var activeObserver: NSObjectProtocol?
+
+    private init() {
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { _ = Self.refreshMethod() }
+        }
+    }
 
     /// Called with the settings at launch and whenever they change.
     func configure(enabled: Bool, delay: Int, appearance: String, launching: Bool) {
@@ -60,7 +85,7 @@ final class AppLock: ObservableObject {
         case .inactive:
             updateCover(active: false)
         case .active:
-            if Self.method == .unavailable {
+            if Self.refreshMethod() == .unavailable {
                 locked = false
                 leftAt = nil
                 updateCover(active: true)

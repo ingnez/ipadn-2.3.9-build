@@ -54,21 +54,77 @@ public enum SigningCapability {
         return values.filter { seen.insert($0).inserted }
     }()
 
-    /// App Groups granted by the provisioning profile embedded at signing time.
-    static let profileGroups: [String] = {
-        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
-              let raw = try? Data(contentsOf: url),
-              let start = raw.range(of: Data("<?xml".utf8)),
+    public struct Profile: Equatable, Sendable {
+        public let name: String?
+        public let teamName: String?
+        public let creationDate: Date?
+        public let expirationDate: Date?
+        public let provisionsAllDevices: Bool
+        public let getTaskAllow: Bool
+        public let applicationGroups: [String]
+        public let applicationIdentifier: String?
+
+        public func timeRemaining(from now: Date = Date()) -> TimeInterval? {
+            expirationDate.map { $0.timeIntervalSince(now) }
+        }
+
+        public func daysRemaining(from now: Date = Date()) -> Int? {
+            guard let remaining = timeRemaining(from: now) else { return nil }
+            return Int(floor(remaining / 86400))
+        }
+
+        public func hoursRemaining(from now: Date = Date()) -> Int? {
+            guard let remaining = timeRemaining(from: now) else { return nil }
+            return Int(floor(remaining / 3600))
+        }
+
+        public var daysRemaining: Int? {
+            daysRemaining(from: Date())
+        }
+
+        public var isExpiringSoon: Bool {
+            guard let remaining = timeRemaining() else { return false }
+            return remaining <= 48 * 3600
+        }
+    }
+
+    /// Parses the embedded XML plist from a raw `.mobileprovision` CMS container.
+    public static func parseProfile(from raw: Data) -> Profile? {
+        guard let start = raw.range(of: Data("<?xml".utf8)),
               let end = raw.range(of: Data("</plist>".utf8), options: .backwards),
               start.lowerBound < end.upperBound,
               let plist = try? PropertyListSerialization.propertyList(
                 from: raw.subdata(in: start.lowerBound..<end.upperBound), format: nil),
-              let dictionary = plist as? [String: Any],
-              let entitlements = dictionary["Entitlements"] as? [String: Any],
-              let groups = entitlements["com.apple.security.application-groups"] as? [String]
-        else { return [] }
-        return groups
+              let dictionary = plist as? [String: Any]
+        else { return nil }
+        let entitlements = dictionary["Entitlements"] as? [String: Any] ?? [:]
+        return Profile(
+            name: dictionary["Name"] as? String,
+            teamName: dictionary["TeamName"] as? String,
+            creationDate: dictionary["CreationDate"] as? Date,
+            expirationDate: dictionary["ExpirationDate"] as? Date,
+            provisionsAllDevices: dictionary["ProvisionsAllDevices"] as? Bool ?? false,
+            getTaskAllow: entitlements["get-task-allow"] as? Bool ?? false,
+            applicationGroups: entitlements["com.apple.security.application-groups"] as? [String] ?? [],
+            applicationIdentifier: entitlements["application-identifier"] as? String
+        )
+    }
+
+    /// Parsed `embedded.mobileprovision` metadata, loaded once per process.
+    public static let profile: Profile? = {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let raw = try? Data(contentsOf: url)
+        else { return nil }
+        return parseProfile(from: raw)
     }()
+
+    /// Whole days remaining until the embedded provisioning profile expires, if any.
+    public static var daysRemaining: Int? {
+        profile?.daysRemaining
+    }
+
+    /// App Groups granted by the provisioning profile embedded at signing time.
+    static let profileGroups: [String] = profile?.applicationGroups ?? []
 
     /// Identifiers of the research builds. Last resort only: a build without the entitlement
     /// still fails the probe below, so this cannot fake capability.

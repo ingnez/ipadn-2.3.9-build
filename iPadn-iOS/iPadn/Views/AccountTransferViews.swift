@@ -4,8 +4,9 @@ import SwiftUI
 struct BackupExportSheet: View {
     let accountCount: Int
     let signedInCount: Int
+    let hasAccountCredentials: Bool
     let deviceGUID: String
-    let onExport: (String?) throws -> URL
+    let onExport: (String?, Bool) async throws -> URL
     let onPreparedFile: (URL) -> Void
     let onCancel: () -> Void
 
@@ -13,17 +14,27 @@ struct BackupExportSheet: View {
         case primary, confirm
     }
 
+    @State private var includeCredentials = true
     @State private var password = ""
     @State private var confirmPassword = ""
     @State private var localError: String?
+    @State private var working = false
     @FocusState private var focusedField: PasswordFocus?
+
+    private var requiresPassword: Bool {
+        hasAccountCredentials && includeCredentials
+    }
 
     private var passwordsMismatch: Bool {
         !password.isEmpty && !confirmPassword.isEmpty && password != confirmPassword
     }
 
     private var canSubmit: Bool {
-        password.isEmpty || password == confirmPassword
+        guard !working else { return false }
+        if requiresPassword {
+            return !password.isEmpty && password == confirmPassword
+        }
+        return password.isEmpty || password == confirmPassword
     }
 
     var body: some View {
@@ -31,38 +42,49 @@ struct BackupExportSheet: View {
             Form {
                 Section {
                     LabeledContent("应用与设置", value: AppText.text("设置、版本来源、关注与搜索"))
-                    LabeledContent("Apple 账号") {
-                        Text(accountSummary)
-                            .foregroundStyle(.secondary)
+                    if hasAccountCredentials {
+                        Toggle("包含账号凭据与设备标识", isOn: $includeCredentials)
+                            .disabled(working)
+                            .accessibilityIdentifier("settings.backup.include-credentials")
                     }
-                    LabeledContent("设备标识") {
-                        Text(deviceGUID)
-                            .font(.footnote.monospaced())
-                            .foregroundStyle(.secondary)
+                    if includeCredentials {
+                        LabeledContent("Apple 账号") {
+                            Text(accountSummary)
+                                .foregroundStyle(.secondary)
+                        }
+                        LabeledContent("设备标识") {
+                            Text(deviceGUID)
+                                .font(.footnote.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 } header: {
                     Text("完整备份内容")
                 } footer: {
-                    Text("包含设置、版本来源、关注与应用记录、最近搜索、Apple 账号会话（Cookie、令牌与密码）及设备商店凭证；不包含已下载的安装包。")
+                    Text(includeCredentials
+                         ? "包含设置、版本来源、关注与应用记录、最近搜索、Apple 账号会话（Cookie、令牌与密码）及设备商店凭证；不包含已下载的安装包。"
+                         : "仅包含设置、版本来源、关注与应用记录及最近搜索；不包含账号凭据、设备标识与已下载的安装包。")
                 }
 
                 Section {
-                    SecureField("设置加密密码（留空则明文导出）", text: $password)
+                    SecureField(requiresPassword ? "设置加密密码（含凭据时必填）" : "设置加密密码（留空则明文导出）", text: $password)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .textContentType(.oneTimeCode)
                         .submitLabel(.next)
+                        .disabled(working)
                         .focused($focusedField, equals: .primary)
                         .onSubmit {
-                            if !password.isEmpty { focusedField = .confirm }
+                            if !password.isEmpty || requiresPassword { focusedField = .confirm }
                         }
                         .accessibilityIdentifier("settings.backup.export-password")
-                    if !password.isEmpty {
+                    if requiresPassword || !password.isEmpty {
                         SecureField("再次输入密码确认", text: $confirmPassword)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .textContentType(.oneTimeCode)
                             .submitLabel(.done)
+                            .disabled(working)
                             .focused($focusedField, equals: .confirm)
                             .accessibilityIdentifier("settings.backup.export-password-confirm")
                     }
@@ -77,31 +99,45 @@ struct BackupExportSheet: View {
                             .foregroundStyle(.red)
                     }
                 } header: {
-                    Text("文件保护（可选）")
+                    Text(requiresPassword ? "文件加密（必填）" : "文件保护（可选）")
                 } footer: {
-                    Text(password.isEmpty
-                         ? "留空将直接导出明文 JSON（含 Cookie、登录令牌与账号密码），请仅保存在安全可信的位置。"
-                         : "将使用 AES-256-GCM 加密整个备份文件，导入时需要输入此密码解锁。")
+                    Text(requiresPassword
+                         ? "包含账号凭据时默认要求使用 AES-256-GCM 加密备份文件；如需明文导出，请先关闭「包含账号凭据与设备标识」。"
+                         : (password.isEmpty
+                            ? "留空将直接导出明文 JSON（仅含设置与关注记录），请保存在安全可信的位置。"
+                            : "将使用 AES-256-GCM 加密整个备份文件，导入时需要输入此密码解锁。"))
                 }
             }
             .navigationTitle("导出备份")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(working)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消", action: onCancel)
+                        .disabled(working)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(password.isEmpty ? "直接导出" : "加密并导出") {
-                        localError = nil
-                        do {
-                            let url = try onExport(password.isEmpty ? nil : password)
-                            onPreparedFile(url)
-                        } catch {
-                            localError = error.localizedDescription
+                    if working {
+                        ProgressView()
+                    } else {
+                        Button(password.isEmpty ? "直接导出" : "加密并导出") {
+                            localError = nil
+                            working = true
+                            let chosenPassword = password.isEmpty ? nil : password
+                            let include = includeCredentials
+                            Task { @MainActor in
+                                defer { working = false }
+                                do {
+                                    let url = try await onExport(chosenPassword, include)
+                                    onPreparedFile(url)
+                                } catch {
+                                    localError = error.localizedDescription
+                                }
+                            }
                         }
+                        .disabled(!canSubmit)
+                        .accessibilityIdentifier("settings.backup.export-confirm")
                     }
-                    .disabled(!canSubmit)
-                    .accessibilityIdentifier("settings.backup.export-confirm")
                 }
             }
         }
@@ -118,11 +154,12 @@ struct BackupExportSheet: View {
 
 /// Password unlock prompt shown when importing an AES-256-GCM encrypted backup file.
 struct EncryptedBackupPasswordSheet: View {
-    let onUnlock: (String) throws -> Void
+    let onUnlock: (String) async throws -> Void
     let onCancel: () -> Void
 
     @State private var password = ""
     @State private var errorMessage: String?
+    @State private var working = false
 
     var body: some View {
         NavigationStack {
@@ -133,6 +170,7 @@ struct EncryptedBackupPasswordSheet: View {
                         .autocorrectionDisabled()
                         .textContentType(.oneTimeCode)
                         .submitLabel(.done)
+                        .disabled(working)
                         .accessibilityIdentifier("settings.backup.unlock-password")
                     if let errorMessage {
                         Text(errorMessage)
@@ -147,21 +185,32 @@ struct EncryptedBackupPasswordSheet: View {
             }
             .navigationTitle("解锁加密备份")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(working)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消", action: onCancel)
+                        .disabled(working)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("解锁") {
-                        errorMessage = nil
-                        do {
-                            try onUnlock(password)
-                        } catch {
-                            errorMessage = error.localizedDescription
+                    if working {
+                        ProgressView()
+                    } else {
+                        Button("解锁") {
+                            errorMessage = nil
+                            working = true
+                            let candidate = password
+                            Task { @MainActor in
+                                defer { working = false }
+                                do {
+                                    try await onUnlock(candidate)
+                                } catch {
+                                    errorMessage = error.localizedDescription
+                                }
+                            }
                         }
+                        .disabled(password.isEmpty)
+                        .accessibilityIdentifier("settings.backup.unlock-confirm")
                     }
-                    .disabled(password.isEmpty)
-                    .accessibilityIdentifier("settings.backup.unlock-confirm")
                 }
             }
         }

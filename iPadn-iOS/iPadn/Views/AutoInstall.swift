@@ -18,7 +18,27 @@ enum AutoInstall {
               UIApplication.shared.applicationState == .active, !AppLock.shared.locked,
               store.externalDownloadPrompt == nil, store.errorMessage == nil else { return }
 
+        guard !store.downloads.pendingAutoInstalls.isEmpty || !store.downloads.pendingExternalAutoInstalls.isEmpty else {
+            return
+        }
+
+        // Complete all presenter pre-checks BEFORE dequeueing so a job is never lost when a sheet/alert is busy.
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive }),
+              let window = scene.windows.first(where: { $0.isKeyWindow && $0.windowLevel == .normal })
+                ?? scene.windows.first(where: { $0.windowLevel == .normal && !$0.isHidden && $0.rootViewController != nil }),
+              var top = window.rootViewController else { return }
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        if top.isBeingDismissed || top.presentedViewController != nil || top is UIAlertController || String(describing: type(of: top)).contains("PackageInstallation") {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(500))
+                presentNext(store)
+            }
+            return
+        }
+
         let nextView: AnyView
+        let commitDequeue: () -> Void
         if let id = store.downloads.pendingAutoInstalls.first {
             guard let job = store.downloads.jobs.first(where: { $0.id == id && $0.status == .completed }) else {
                 store.downloads.pendingAutoInstalls.removeAll { $0 == id }
@@ -36,7 +56,7 @@ enum AutoInstall {
                     .toggleStyle(TintedSwitchToggleStyle())
                     .preferredColorScheme(store.settings.appearance == "system" ? nil : store.settings.appearance == "dark" ? .dark : .light)
             )
-            store.downloads.pendingAutoInstalls.removeAll { $0 == id }
+            commitDequeue = { store.downloads.pendingAutoInstalls.removeAll { $0 == id } }
         } else if let target = store.downloads.pendingExternalAutoInstalls.first {
             guard FileManager.default.fileExists(atPath: target.fileURL.path) else {
                 store.downloads.pendingExternalAutoInstalls.removeAll { $0.id == target.id }
@@ -61,23 +81,12 @@ enum AutoInstall {
                     .toggleStyle(TintedSwitchToggleStyle())
                     .preferredColorScheme(store.settings.appearance == "system" ? nil : store.settings.appearance == "dark" ? .dark : .light)
             )
-            store.downloads.pendingExternalAutoInstalls.removeAll { $0.id == target.id }
+            commitDequeue = { store.downloads.pendingExternalAutoInstalls.removeAll { $0.id == target.id } }
         } else {
             return
         }
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .first(where: { $0.activationState == .foregroundActive }),
-              let window = scene.windows.first(where: { $0.isKeyWindow && $0.windowLevel == .normal })
-                ?? scene.windows.first(where: { $0.windowLevel == .normal && !$0.isHidden && $0.rootViewController != nil }),
-              var top = window.rootViewController else { return }
-        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
-        if top.isBeingDismissed || top.presentedViewController != nil || top is UIAlertController || String(describing: type(of: top)).contains("PackageInstallation") {
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(500))
-                presentNext(store)
-            }
-            return
-        }
+
+        commitDequeue()
         let sheet = AutoInstallHost(rootView: nextView)
         sheet.closed = {
             showing = nil

@@ -852,7 +852,7 @@ final class InteractionTests: XCTestCase {
         app.launch()
         let settings = app.buttons["accounts.settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10)); settings.tap()
-        openSettingsPage("downloads", in: app)
+        openSettingsPage("appearance", in: app)
         let toggle = app.switches["settings.prioritize-delisted-search"]
         for _ in 0..<5 { if toggle.exists && toggle.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))

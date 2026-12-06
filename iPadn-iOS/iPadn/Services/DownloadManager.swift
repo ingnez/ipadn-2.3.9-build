@@ -29,6 +29,10 @@ final class DownloadManager: NSObject, ObservableObject {
         var isEmpty: Bool { lock.lock(); defer { lock.unlock() }; return count == 0 }
     }
     nonisolated private let deliveries = DeliveryGate()
+    /// In-flight `.received` / `.working.ipa` basenames owned by this process so
+    /// startup `recoverRemovals` never deletes a live background delivery or package build.
+    nonisolated static let activeTempFiles = NSLockedValue<Set<String>>([])
+    nonisolated private static let processStartDate = Date()
     static var sessionID: String {
         (Bundle.main.bundleIdentifier ?? "app.local.iPadn") + ".background.downloads"
     }
@@ -429,6 +433,7 @@ final class DownloadManager: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        _ = Self.processStartDate
         loadingJobs = true
         // Write the latest progress to disk before the app can be suspended.
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
@@ -1219,11 +1224,13 @@ final class DownloadManager: NSObject, ObservableObject {
     /// Crash between moving a package aside and committing jobs must never
     /// make a retained package disappear. A committed removal has no job left.
     nonisolated static func recoverRemovals(_ jobs: [DownloadJob], support: URL = LocalResources.support,
-                                           packages: URL = LocalResources.packages) throws {
+                                           packages: URL = LocalResources.packages,
+                                           inFlight: Set<String>? = nil,
+                                           olderThan: Date? = nil) throws {
         let fm = FileManager.default
         let root = packages.resolvingSymlinksInPath().standardizedFileURL
         let retained = Dictionary(jobs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let files = (try? fm.contentsOfDirectory(at: support, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+        let files = (try? fm.contentsOfDirectory(at: support, includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey])) ?? []
         for aside in files where aside.lastPathComponent.hasSuffix(".removing.ipa") {
             let prefix = String(aside.lastPathComponent.dropLast(".removing.ipa".count))
             guard let id = UUID(uuidString: prefix),
@@ -1243,8 +1250,19 @@ final class DownloadManager: NSObject, ObservableObject {
                 MacPackageSecrets.delete(id)
             }
         }
-        // Sweep orphaned crash-interrupted `.received` and `.working.ipa` temp files.
+        // Sweep orphaned crash-interrupted `.received` and `.working.ipa` temp files,
+        // skipping anything in-flight in this process or modified since process start.
+        let protected = inFlight ?? Self.activeTempFiles.withLock { $0 }
+        let cutoff = olderThan ?? Self.processStartDate
         for file in files where file.lastPathComponent.hasSuffix(".received") || file.lastPathComponent.hasSuffix(".working.ipa") {
+            let name = file.lastPathComponent
+            if protected.contains(name) || Self.activeTempFiles.withLock({ $0.contains(name) }) {
+                continue
+            }
+            if let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+               modified >= cutoff {
+                continue
+            }
             try? fm.removeItem(at: file)
         }
     }
@@ -1567,7 +1585,13 @@ final class DownloadManager: NSObject, ObservableObject {
         jobs[index].status = .failed; jobs[index].error = error.localizedDescription
         jobs[index].foregroundFallback = Self.cannotCreateFile(error)
         persist(); schedule()
-        notify(title: AppText.text("下载任务失败"), body: AppText.text("\(jobs[index].app.name)：\(error.localizedDescription)"))
+        notify(
+            title: AppText.text("下载任务失败"),
+            body: AppText.text("\(jobs[index].app.name)：\(error.localizedDescription)"),
+            route: "downloads",
+            categoryIdentifier: AppNotifications.downloadFailedCategory,
+            jobID: id
+        )
     }
     /// Saves a snapshot of the task list. Encoding and writing happen on a
     /// serial background queue, so writes stay in order and the main thread
@@ -1840,9 +1864,16 @@ final class DownloadManager: NSObject, ObservableObject {
         }
     }
 
-    private func notify(title: String, body: String) {
+    private func notify(title: String, body: String, route: String = "downloads", categoryIdentifier: String? = nil, jobID: UUID? = nil) {
         guard notifications else { return }
-        let content = UNMutableNotificationContent(); content.title = title; content.body = body; content.sound = .default
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        var info: [AnyHashable: Any] = [AppNotifications.routeKey: route]
+        if let jobID { info[AppNotifications.jobIDKey] = jobID.uuidString }
+        content.userInfo = info
+        if let categoryIdentifier { content.categoryIdentifier = categoryIdentifier }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
     private func finishBackgroundIfReady() {
@@ -1956,6 +1987,8 @@ extension DownloadManager: URLSessionDownloadDelegate {
         deliveries.begin()
         LocalResources.ensureDirectoriesExist()
         let received = LocalResources.support.appendingPathComponent("\(id.uuidString)-\(UUID().uuidString).received")
+        let receivedName = received.lastPathComponent
+        Self.activeTempFiles.withLock { _ = $0.insert(receivedName) }
         do {
             guard let response = downloadTask.response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
                 throw ToolError.message(AppText.text("下载失败（\((downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0)），请重试"))
@@ -1975,6 +2008,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 await self.startupTask?.value
                 defer {
                     try? FileManager.default.removeItem(at: received)
+                    Self.activeTempFiles.withLock { _ = $0.remove(receivedName) }
                     self.updateBackgroundTask()
                     self.deliveries.end(); self.finishBackgroundIfReady()
                 }
@@ -2005,6 +2039,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
             }
         } catch {
             try? FileManager.default.removeItem(at: received)
+            Self.activeTempFiles.withLock { _ = $0.remove(receivedName) }
             let unreadable = Self.isPermissionError(error)
             Task { @MainActor in
                 defer { self.deliveries.end(); self.finishBackgroundIfReady() }
