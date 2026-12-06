@@ -262,6 +262,13 @@ final class HTTPClient: Sendable {
                                              authentication: authentication, allowRedirects: allowRedirects,
                                              timeoutInterval: timeoutInterval, refreshHeaders: refreshHeaders)
             } catch {
+                let ns = error as NSError
+                // Ring-buffer line for the diagnostics export: host and endpoint
+                // name only, never the query string, headers or cookies.
+                let endpoint = RequestFailureLog.endpointName(url.lastPathComponent) ? url.lastPathComponent : "-"
+                let status = (error as? HTTPStatusError)?.code
+                let code = status.map { "http=\($0)" } ?? "error=\(ns.domain)#\(ns.code)"
+                AppLog.warn("http \(method) \(url.host ?? "-")/\(endpoint) \(code) attempt=\(attempt)")
                 guard attempt < retries, Self.isTransient(error), !Task.isCancelled else { throw error }
                 attempt += 1
                 try await Task.sleep(nanoseconds: UInt64(attempt) * 700_000_000)

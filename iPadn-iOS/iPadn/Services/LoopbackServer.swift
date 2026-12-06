@@ -230,6 +230,7 @@ final class LoopbackServer: @unchecked Sendable {
                             self.lock.unlock()
                             self.finishStart(.success(()))
                         case .failed(let error):
+                            AppLog.warn("loopback listener failed: \((error as NSError).code)")
                             InstallLog.shared.add((self.identity == nil ? "http" : "https") + " server stopped: \(error)")
                             self.lock.lock(); self.readyURL = nil; self.lock.unlock()
                             self.listener = nil
@@ -262,6 +263,7 @@ final class LoopbackServer: @unchecked Sendable {
                             case .waiting(let error): InstallLog.shared.add(kind + " connection waiting: \(error)")
                             case .failed(let error):
                                 InstallLog.shared.add(kind + " connection failed: \(error)")
+                                AppLog.warn("loopback \(kind) connection failed: \((error as NSError).code)")
                                 self?.lastActivity.removeValue(forKey: id)
                             case .cancelled: self?.lastActivity.removeValue(forKey: id)
                             default: break
@@ -316,6 +318,7 @@ final class LoopbackServer: @unchecked Sendable {
             guard let self else { connection.cancel(); return }
             if let error {
                 InstallLog.shared.add((self.identity == nil ? "http" : "https") + " receive error: \(error)")
+                AppLog.warn("loopback receive error: \((error as NSError).code)")
                 connection.cancel(); return
             }
             self.touch(connection)
