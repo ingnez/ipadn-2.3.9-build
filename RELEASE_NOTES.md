@@ -1,0 +1,79 @@
+## iPadn 2.3.9
+
+**目录 / Contents**：[简体中文](#新增与改进) · [分发方式说明](#-分发方式与开源说明) · [English](#english) · [Distribution Notice](#distribution-notice)
+
+本次 **v2.3.9** 聚焦 **群内高频反馈优化** 与 **全项目安全/流畅性/稳定性/兼容性深度体检**：新增 **自定义账号头像（带全屏圆形拖拽缩放裁剪器）与姓名显示顺序切换**、**「已购项目」大列表分页与后台增量筛选**、**已下架应用图标无下载回填**、**TestFlight 解密入口专业模式门控**、**原始 IPA 详情页直出解密隐私清理开关** 与 **本机配对 / SINF 说明优化**，同时修复 **账号行右滑删除头像灰罩**、**冷启动锁屏绕过** 及一系列 ZIP 解压/本地服务/账号备份/多语言边界问题。安装包均未签名，请使用自用签名工具签名后安装。
+
+### 新增与改进
+
+- **自定义账号头像与全屏圆形裁剪器 + 姓名顺序切换**
+  - 点按账号头像（简洁纯圆，无多余角标）或长按账号行，可从**相册 / 文件**为每个 Apple 账号独立设置自定义头像，并支持随时移除恢复默认首字母头像。
+  - 新增全屏交互式圆形裁剪编辑器（**移动和缩放**）：原生 `UIScrollView` 120 Hz 惯性拖拽、双指捏合（`1.0×–5.0×`）、双击居中缩放、对数刻度缩放滑块、拖动三分线网格与「还原」按钮；自动识别透明通道输出 `512×512` PNG/JPEG，全异步 `NSCache` + 串行磁盘队列加载，不阻塞界面。
+  - 新增 **账号姓名显示顺序** 切换（`名在前` / `姓在前`，支持 CJK 紧凑拼接与长按/设置页同步修改）。
+- **「已购项目」大列表流畅度优化与已下架应用图标回填**
+  - 引入 80 项渐进分页、缓存筛选结果、超 1000 项后台可取消筛选，拆分列表结构与图标版本号（后台补全图标时仅按 ID 增量修补，不再每 2.5 秒触发全量文本重筛），并修复批量下载平台透传与 VoiceOver 分页焦点。
+  - 查看已下架应用详情或历史版本时，自动将 Apple 授权票据中的 `https://` 图标或已缓存的历史版本 PNG 持久化回填至 `AppArtwork/`，无需下载完整 IPA 即可在详情页与「已购项目」列表正常显示图标（「清除版本缓存」时同步清理）。
+- **专业模式门控与常用引导完善**
+  - **TestFlight 解密入口门控**：关闭「专业模式」时隐藏 TestFlight 详情页的「解密导出（可选）」等解密入口，仅保留常规下载/安装/分享体验；开启专业模式后完整可用。
+  - **解密隐私清理开关前置**：在「应用包 › 原始 IPA 详情」直接显示「解密后清理商店与账号信息」开关（默认关闭，解密运行中锁定防误触），并在「解密详情」按单条记录快照状态提示是否已保留/清理商店元数据。
+  - **本机配对与 SINF 引导**：明确提示配对路径为 **「设置 › 隐私与安全性 › 开发者模式」**（非设置首页顶层「开发者」），6 位配对码适配窄屏缩放；在 SINF 授权转移页新增折叠说明「什么是 SINF 授权转移？」并明确支持 M 系列 Mac（Apple Silicon）或旧版越狱设备提取模型。
+- **修复账号侧滑删除头像遮罩与全工程低级 UI/多语言问题**
+  - 修复账号行右滑/左滑删除时 `Menu` 禁用态将头像置灰遮罩的问题，并将账号行 `.contextMenu` 统一调整到 `.revealDelete` 之后；排查确认全项目全部 15 处侧滑行修饰符顺序一致。
+  - 统一接入 `ModalPresentationGate` 协调文件/相册选择器关闭后的弹窗与全屏裁剪页弹出，消除 iOS 16+ 弹窗被吞的竞态；补齐全工程 12 处遗漏词条的 11 种语言翻译（含 5 处历史未翻译文案）。
+- **安全、稳定性与兼容性全面加固**
+  - **冷启动与应用锁**：在外部 URL 分发前同步初始化 `AppLock`，修复冷启动锁屏绕过；外部导入 URL 改为 FIFO 队列并防 `Documents/Inbox` 并发重复导入；补齐后台 `URLSession` 完成回调。
+  - **压缩包与文件读取**：`SINFTransferService` 增加 `memset_s` 敏感内存擦除、ZIP 条目/单文件/内存/累计解压上限、重复路径与单 `.app/Info.plist` 校验；`NativeInstaller` 元数据与 `FairPlayEnrollmentModel` 模型读取增加流式上限及路径穿越/软链拦截；`DocumentImportReader` 改用 `FileHandle.read(upToCount:)` 消除 `mappedIfSafe` `SIGBUS` 风险。
+  - **本地服务与隐私脱敏**：`LoopbackServer` 的 `/proxy` 与 `/runtime/*` 仅对 SAP 运行时实例开放，拒绝非 UTF-8 请求头并剔除 `\r`/`\n`；`WiFiTransferServer` 增加回调锁、16 连接并发上限与 `inet_pton` 精确 IPv4/IPv6 内网判定；`AccountBackupService` 阻止头控制字符与跨 DSID 凭据拼接；`DiagnosticRedactor` / `DecryptLogView` 预编译正则、支持大小写无关百分号编码脱敏并消除重复计算。
+  - **内存与主线程卸载**：TestFlight IPA 删除移出主线程；TestFlight 账号切换弹窗缓存账号摘要，消除渲染期间磁盘/钥匙串读取；修复 `TFHeroChromeConfigurator` 释放后写入与 `OnDevicePairing` 任务释放追踪；补齐 `.compatibleOnChange` 等 iOS 16/17 兼容细节。
+
+---
+
+### 📦 分发方式与开源说明
+
+- **爱发电获取新版与源码（一次性赞助）**：👉 [**https://afdian.com/a/mengangs**](https://afdian.com/a/mengangs)
+  - 爱发电赞助为**一次性赞助**（非强制按月缴费，仅因爱发电平台限制页面显示为「月」），验证一次后即可长期在赞助群或通过 `@ipadn_bot` 获取后续版本与源码归档；也非常欢迎多选月份多多支持，这会让我更有动力持续更新，后续如有新项目也会优先向高赞助支持者开放。
+  - 公开 GitHub 仓库（`mengangs/ipadn`）保持在 **`v2.3.5`** 归档留存，不再推送新版本代码或公开免费安装包。
+  - 自 **`v2.3.6`** 起，本项目继续严格遵循 **GPL-2.0-or-later** 协议，每次更新均统一提供官方编译版未签名 IPA 及同版本主仓库源码归档：
+    - `iPadn-2.3.9-unsigned.ipa`（标准版，含灵动岛实时活动与桌面小组件，签名需 2 个 App ID）
+    - `iPadn-2.3.9-lite-unsigned.ipa`（精简版，移除扩展，仅需 1 个 App ID，核心功能完全一致）
+    - `source-v2.3.9.tar.gz`（同版本主仓库 GPL-2.0 源码归档）
+- **官方 Telegram 公告频道**：👉 [**https://t.me/ipadn_official**](https://t.me/ipadn_official)（仅发布版本更新公告与获取指引）。
+- **验证与海外 USDT 发货 Bot**：👉 [**@ipadn_bot**](https://t.me/ipadn_bot)（爱发电订单自助验证进赞助群；海外 USDT BEP20 赞助提交 TxID 或截图人工审核后直接私聊发包）。
+- **免责声明**：TestFlight 仍属实验性功能，建议先用备用账号体验；本项目与 Apple Inc. 无关，仅限个人合法备份、授权测试与技术研究，使用风险由用户自行承担。
+
+---
+
+### English
+
+**v2.3.9** delivers **top sponsor-group improvements** alongside a **comprehensive security, smoothness, stability, and compatibility audit**: **custom per-account avatars with an interactive full-screen circular crop/zoom editor**, **account name order switching**, **paginated & background-filtered Purchased lists**, **download-free artwork backfill for delisted apps**, **Pro Mode gating for TestFlight decryption**, a **direct metadata-strip toggle on source IPA details**, clearer **on-device pairing & SINF guidance**, and fixes for the **account swipe-to-delete avatar dimming mask**, **cold-launch App Lock bypass**, and numerous ZIP, local server, backup, and localization edge cases. All packages are unsigned—sign with your own tool before installing.
+
+#### Fixes & Improvements Since v2.3.8
+
+- **Custom Account Avatars with Circular Crop Editor & Name Order Toggle**
+  - Tap the clean circular account avatar (no extra camera badge) or long-press any account row to pick a custom avatar per Apple Account from **Photos** or **Files**, or remove it anytime to restore monogram initials.
+  - Added a full-screen interactive circular crop editor (**Move and Scale**) powered by native `UIScrollView`: 120 Hz inertial panning, pinch-to-zoom (`1.0×–5.0×`), double-tap zoom centered on tap, logarithmic zoom slider synced with pinch, dynamic rule-of-thirds overlay, top/bottom contrast scrims, and one-tap **Reset**. Automatically detects transparency to save `512×512` PNG or JPEG via async `NSCache` + serialized disk queue with zero synchronous `body` I/O.
+  - Added **Account Name Order** (`Given Name First` / `Family Name First`) with compact CJK joining and instant updates across all headers.
+- **Purchased List Performance & Delisted App Artwork Backfill**
+  - Added 80-item progressive pagination, cached filtering with cancellable background filtering for 1,000+ purchases, and split structure/artwork version counters so periodic artwork batches patch `iconURL` in place without re-running full-text filtering every 2.5 seconds. Fixed batch-download platform override and VoiceOver pagination focus.
+  - Opening a delisted app's details or version history now backfills and caches `https://` artwork from authenticated Apple tickets or cached historical version PNGs into `AppArtwork/`, showing real icons in both details and Purchased lists without downloading the full IPA (cleared together with version caches).
+- **Pro Mode Gating & Clearer Setup Guidance**
+  - **TestFlight decrypt gating**: Hides TestFlight decrypt actions when Pro Mode is off; exposes full decrypt options when Pro Mode is enabled.
+  - **Source IPA privacy toggle**: Surfaced **Strip Store & Account Metadata After Decryption** directly in original IPA details (off by default, disabled while a run is active) and snapshotted `strippedStoreMetadata` per decrypt record for accurate detail banners.
+  - **On-device pairing & SINF guidance**: Clarified the exact path **`Settings › Privacy & Security › Developer Mode`** (not the top-level `Developer` menu), added narrow-screen scaling for the 6-digit pairing code, and added a collapsible **What is SINF license transfer?** guide noting Apple Silicon Mac or legacy jailbroken device model extraction.
+- **Account Swipe Avatar Mask Fix & Codebase-Wide UI / Localization Sweep**
+  - Fixed the grey dimming mask over the active account avatar during right/left swipe-to-delete (caused by `.revealDelete` disabling `Menu` labels) and placed `.contextMenu` after `.revealDelete` on both active and secondary account rows; audited all 15 swipe rows project-wide.
+  - Added `ModalPresentationGate` to prevent iOS 16+ dropped alerts/covers after dismissing document/photo pickers, and added 11-language translations for 12 missing strings (including 5 pre-existing unlocalized entries).
+- **Security, Stability & Compatibility Hardening**
+  - **Cold launch & App Lock**: Configure `AppLock` synchronously before handling cold-launch URLs; queue external URLs FIFO with duplicate `Documents/Inbox` import suppression; wired background `URLSession` completion callbacks.
+  - **Archive & file safety**: Added `memset_s` sensitive buffer wiping, archive entry/size/cumulative caps, duplicate path rejection, and single `.app/Info.plist` checks in `SINFTransferService`; bounded metadata & enrollment model reads with symlink/path-traversal checks; switched `DocumentImportReader` from `mappedIfSafe` to bounded `FileHandle.read(upToCount:)`.
+  - **Local servers & redaction**: Scoped `LoopbackServer` `/proxy` and `/runtime/*` endpoints strictly to SAP runtime instances, rejected non-UTF-8 headers, stripped `\r`/`\n`, and broke strong retain cycles; hardened `WiFiTransferServer` callbacks (`NSLock`), 16-connection cap, and `inet_pton` IPv4/IPv6 private-range checks; rejected header control chars and cross-DSID credential splicing in `AccountBackupService`; precompiled `DiagnosticRedactor` regexes with case-insensitive percent-encoding redaction.
+  - **Responsiveness & iOS 16/17 compatibility**: Offloaded TestFlight IPA deletion off `@MainActor`, cached `TFAccountSheet` summaries to avoid disk/Keychain reads in `body`, prevented post-dismantle `TFHeroChromeConfigurator` updates, tracked `OnDevicePairing` tasks in `deinit`, and eliminated remaining raw `.onChange(of:)` calls.
+
+#### Distribution Notice
+- **Get Builds & Matching Source on Afdian (One-Time Sponsorship)**: [**https://afdian.com/a/mengangs**](https://afdian.com/a/mengangs)
+  - Sponsorship on Afdian is a **one-time sponsorship** (not a required monthly subscription — Afdian's platform UI only displays "/month"); once verified, you retain ongoing access to future builds and matching source archives in the sponsor group or via `@ipadn_bot`. Selecting multiple months for extra support is warmly welcome—it keeps updates going strong, and future new projects will be opened first to higher-tier sponsors.
+  - The public GitHub repository (`mengangs/ipadn`) remains archived at **`v2.3.5`**.
+  - Starting with **`v2.3.6`**, official compiled unsigned Standard (`iPadn-2.3.9-unsigned.ipa`) and Lite (`iPadn-2.3.9-lite-unsigned.ipa`) builds together with the matching main-repository GPL-2.0 source archive (`source-v2.3.9.tar.gz`) are distributed together.
+- **Official Telegram Channel**: [**https://t.me/ipadn_official**](https://t.me/ipadn_official) (release announcements only).
+- **Verification & Overseas USDT Delivery Bot**: [**@ipadn_bot**](https://t.me/ipadn_bot) (verify Afdian orders for sponsor group access, or submit overseas USDT BEP20 proof for manual review and direct DM delivery).
+- Released under [GPL-2.0-or-later](LICENSE) for authorized personal backups, testing, and research; unaffiliated with Apple Inc., with all account or data risks assumed by the user.
