@@ -71,6 +71,25 @@ jobs:
           cp build/iPadn-lite-unsigned.ipa "out/iPadn-2.3.9-$(date +%Y%m%d)-lite-unsigned.ipa"
           shasum -a 256 out/*.ipa
 
+      - name: Unit tests (download retry rules)
+        # Compiles the test target and runs DownloadRetryPolicyTests. Non-blocking:
+        # the unsigned runner sometimes cannot boot a simulator, and that must not
+        # cost the IPA; the log still says whether the tests ran.
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing -project iPadn.xcodeproj -scheme iPadn \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedDataTests 2>&1 | tail -40
+          RUNTIME=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]*' | tail -1)
+          TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]' | tail -1)
+          UDID=$(xcrun simctl create iPadnUnitTests "$TYPE" "$RUNTIME")
+          echo "simulator $UDID ($TYPE, $RUNTIME)"
+          xcodebuild test-without-building -project iPadn.xcodeproj -scheme iPadn \
+            -destination "id=$UDID" -derivedDataPath build/DerivedDataTests \
+            -only-testing:iPadnTests/DownloadRetryPolicyTests 2>&1 | tail -40
+          xcrun simctl delete "$UDID" || true
+
       - name: Upload IPA artefact
         if: always()
         uses: actions/upload-artifact@v4

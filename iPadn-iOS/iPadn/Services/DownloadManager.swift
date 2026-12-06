@@ -534,23 +534,22 @@ final class DownloadManager: NSObject, ObservableObject {
     /// Refuses a multi-GB download on a nearly full volume before it starts.
     private func hasRoomForDownload(expected: Int64, id: UUID) -> Bool {
         guard expected > 0 else { return true }
-        guard let values = try? LocalResources.support.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
-              let available = values.volumeAvailableCapacityForImportantUsage else { return true }
-        // Download buffer, ZIP rebuild during finish, and a little headroom.
-        let required = expected + expected / 4 + 128 * 1024 * 1024
-        guard available < required else { return true }
+        let available = (try? LocalResources.support.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage
+        // Unknown capacity is treated as room: never block on a failed measurement.
+        guard !DownloadRetryPolicy.hasRoom(expected: expected, available: available) else { return true }
+        let required = DownloadRetryPolicy.requiredBytes(expected: expected)
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         let message = AppText.text("存储空间不足：还需约 ")
-            + formatter.string(fromByteCount: required - available)
+            + formatter.string(fromByteCount: required - (available ?? 0))
             + AppText.text(" 才能下载这个应用")
         fail(id, error: ToolError.message(message))
         return false
     }
 
     private static func isTransientNetworkError(_ error: NSError) -> Bool {
-        error.domain == NSURLErrorDomain
-            && (error.code == NSURLErrorTimedOut || error.code == NSURLErrorNetworkConnectionLost)
+        DownloadRetryPolicy.isTransient(domain: error.domain, code: error.code)
     }
 
     private func applyNetworkRule() {
@@ -2105,7 +2104,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 
             // Apple CDN links expire: 403/410/416 mean the saved resume blob can
             // never succeed, so drop it and ask for a freshly signed URL.
-            if let http = task.response as? HTTPURLResponse, [403, 410, 416].contains(http.statusCode) {
+            if let http = task.response as? HTTPURLResponse, DownloadRetryPolicy.clearsResumeData(status: http.statusCode) {
                 try? FileManager.default.removeItem(at: LocalResources.resumeURL(id))
                 if let index = self.jobs.firstIndex(where: { $0.id == id }), let asset = self.jobs[index].asset {
                     self.jobs[index].status = .failed
@@ -2129,7 +2128,8 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 return
             }
             AppLog.warn("download error \(error.domain) \(error.code) job=\(id.uuidString.prefix(8))")
-            if Self.isTransientNetworkError(error), (self.retryAttempts[id] ?? 0) < 2 {
+            let attempts = self.retryAttempts[id] ?? 0
+            if DownloadRetryPolicy.shouldRetry(domain: error.domain, code: error.code, attempts: attempts) {
                 self.retryAttempts[id, default: 0] += 1
                 if let index = self.jobs.firstIndex(where: { $0.id == id }), self.jobs[index].status != .paused {
                     self.tasks.removeValue(forKey: id)
@@ -2137,7 +2137,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
                     self.jobs[index].status = .queued
                     self.persist()
                     let attempt = self.retryAttempts[id] ?? 1
-                    let delay = UInt64(attempt == 1 ? 2 : 6) * 1_000_000_000
+                    let delay = UInt64(DownloadRetryPolicy.retryDelay(attempt: attempt)) * 1_000_000_000
                     Task { @MainActor in
                         try? await Task.sleep(nanoseconds: delay)
                         self.schedule()
