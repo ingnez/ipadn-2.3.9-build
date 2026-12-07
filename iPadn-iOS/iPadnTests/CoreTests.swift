@@ -597,7 +597,7 @@ final class CoreTests: XCTestCase {
         // iPadOS runs iPhone-only IPAs (UIDeviceFamily = [1]) in compatibility mode;
         // only incompatible non-iOS packages (such as AppleTVOS) should be rejected.
         let iPadCompatOutcome = try PackageService.finish(staging: phoneIPA, id: UUID(), asset: iPadAsset)
-        try? FileManager.default.removeItem(at: LocalResources.packages.appendingPathComponent(iPadCompatOutcome.filename))
+        try? FileManager.default.removeItem(at: LocalResources.packages.appendingPathComponent(iPadCompatOutcome.0))
         XCTAssertThrowsError(try PackageService.finish(staging: tvIPA, id: UUID(), asset: iPadAsset))
     }
 
