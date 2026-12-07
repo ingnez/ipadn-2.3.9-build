@@ -78,9 +78,15 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
+          set +e
           xcodebuild build-for-testing -project iPadn.xcodeproj -scheme iPadn \
             -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build/DerivedDataTests 2>&1 | tail -40
+            -derivedDataPath build/DerivedDataTests > build/testbuild.log 2>&1
+          status=$?
+          grep -E "error:" build/testbuild.log | head -40
+          tail -5 build/testbuild.log
+          set -e
+          [ "$status" -eq 0 ] || exit "$status"
           RUNTIME=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]*' | tail -1)
           TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]' | tail -1)
           UDID=$(xcrun simctl create iPadnUnitTests "$TYPE" "$RUNTIME")
