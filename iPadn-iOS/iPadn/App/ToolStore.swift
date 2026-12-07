@@ -80,14 +80,6 @@ final class TabState: ObservableObject {
     }
 }
 
-/// Search-field text, split out of ToolStore (evaluation A1 phase 3, step
-/// 3a). Same pattern as TabState: one small object, observed only where the
-/// value is shown.
-@MainActor
-final class SearchState: ObservableObject {
-    @Published var text = ""
-}
-
 @MainActor
 final class NoticeCenter: ObservableObject {
     @Published var infoMessage: String?
@@ -150,14 +142,7 @@ final class ToolStore: ObservableObject {
             tabs.selectIndex(newValue, in: tabOrder)
         }
     }
-    /// The search field's text lives in its own observable (A1 phase 3): only
-    /// the field watches it, so a keystroke no longer re-renders every view
-    /// that observes ToolStore. Reads and writes here forward to it.
-    let searchState = SearchState()
-    var searchText: String {
-        get { searchState.text }
-        set { searchState.text = newValue }
-    }
+    @Published var searchText = ""
     @Published private(set) var searchError: String?
     @Published private(set) var lastSearchTerm = ""
     @Published private(set) var favorites: [StoreApp] = []
