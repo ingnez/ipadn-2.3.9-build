@@ -33,11 +33,11 @@ final class DownloadStubProtocol: URLProtocol {
     override func startLoading() {
         let path = request.url?.path ?? ""
         let reply: Reply = Self.lock.withLock {
-            let index = counts[path, default: 0]
-            counts[path] = index + 1
-            inFlight += 1
-            maxInFlight = max(maxInFlight, inFlight)
-            let list = scripts[path] ?? []
+            let index = Self.counts[path, default: 0]
+            Self.counts[path] = index + 1
+            Self.inFlight += 1
+            Self.maxInFlight = max(Self.maxInFlight, Self.inFlight)
+            let list = Self.scripts[path] ?? []
             // The last reply repeats for any further attempt.
             return list.isEmpty ? .transport(NSURLErrorBadURL) : list[min(index, list.count - 1)]
         }
