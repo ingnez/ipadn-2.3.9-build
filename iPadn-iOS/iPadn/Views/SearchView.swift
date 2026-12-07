@@ -30,8 +30,7 @@ struct SearchView: View {
                 PageHeader(title: "搜索") { AccountMenuButton() }
                     .onScrolledUnderBar { headerAway = $0 }
                     .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 2, trailing: 12))
-                SearchInput(text: $store.searchText, placeholder: "应用名称、App ID 或链接", capsule: true,
-                            submit: { store.search() }, clear: { store.clearSearch() })
+                SearchFieldRow(state: store.searchState, submit: { store.search() }, clear: { store.clearSearch() })
                     .compatibleOnGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
                         if abs(searchCardWidth - nextWidth) > 0.5 { searchCardWidth = nextWidth }
                     }
@@ -617,5 +616,17 @@ struct AccountAvatar: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+    }
+}
+
+/// The search field on its own observer (A1 phase 3a): typing updates this
+/// row only, not the whole search page and every other ToolStore observer.
+private struct SearchFieldRow: View {
+    @ObservedObject var state: SearchState
+    let submit: () -> Void
+    let clear: () -> Void
+    var body: some View {
+        SearchInput(text: $state.text, placeholder: "应用名称、App ID 或链接", capsule: true,
+                    submit: submit, clear: clear)
     }
 }
