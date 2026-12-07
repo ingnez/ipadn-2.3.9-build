@@ -31,7 +31,8 @@ final class DownloadStubProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        let path = request.url?.path ?? ""
+        // Scripts are keyed without the leading slash ("timeout", not "/timeout").
+        let path = String((request.url?.path ?? "").drop(while: { $0 == "/" }))
         let reply: Reply = Self.lock.withLock {
             let index = Self.counts[path, default: 0]
             Self.counts[path] = index + 1
