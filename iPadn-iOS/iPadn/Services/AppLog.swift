@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OSLog
 
@@ -48,7 +49,6 @@ enum AppLog {
 
     private static let logger = Logger(subsystem: "app.local.iPadn", category: "app")
     private static let queue = DispatchQueue(label: "app.local.iPadn.applog", qos: .utility)
-    private static let maxBytes = 256 * 1024
 
     private static let directory: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -56,8 +56,10 @@ enum AppLog {
         return base.appendingPathComponent("Logs", isDirectory: true)
     }()
 
-    static var fileURL: URL { directory.appendingPathComponent("ipadn.log") }
-    private static var rotatedURL: URL { directory.appendingPathComponent("ipadn.previous.log") }
+    /// Serialised by `queue`.
+    private static let file = AppLogFile(directory: directory)
+
+    static var fileURL: URL { file.fileURL }
 
     static func debug(_ message: @autoclosure () -> String) { write(.debug, message()) }
     static func info(_ message: @autoclosure () -> String) { write(.info, message()) }
@@ -76,40 +78,94 @@ enum AppLog {
         try Data(text.utf8).write(to: url, options: [.atomic])
     }
 
-    private static func write(_ level: Level, _ message: String) {
+    #if DEBUG
+    /// Waits until every line logged so far has reached the file.
+    static func flushForTesting() { queue.sync {} }
+    #endif
+
+    /// A stable 8-hex-digit stand-in for an identifier that must not be logged
+    /// (an Apple ID e-mail): the same account always maps to the same value.
+    static func fingerprint(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Last line of defence for both unified logging (written `.public`) and
+    /// the file: e-mail addresses, query strings, credentials in URLs, bearer
+    /// tokens, JWTs and long opaque tokens (40+ characters without '/', '-' or
+    /// '.', so paths and UUIDs stay readable) never leave as written. Callers
+    /// should not pass such values in the first place.
+    static func redact(_ message: String) -> String {
+        var value = message
+        for regex in redactions {
+            value = regex.stringByReplacingMatches(in: value, range: NSRange(value.startIndex..., in: value),
+                                                   withTemplate: "[REDACTED]")
+        }
+        return value
+    }
+
+    private static let redactions: [NSRegularExpression] = [
+        #"(?i)[A-Z0-9._%+\-]+(?:@|%40)[A-Z0-9.\-]+\.[A-Z]{2,}"#,
+        #"(?i)\b[a-z][a-z0-9+.\-]*://[^\s/]+:[^\s@/]+@\S*"#,
+        #"\?[^\s=?]*=\S*"#,
+        #"(?i)\bBearer\s+\S+"#,
+        #"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"#,
+        #"[A-Za-z0-9+=_]{40,}"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    private static func write(_ level: Level, _ raw: String) {
+        let message = redact(raw)
         switch level {
         case .debug: logger.debug("\(message, privacy: .public)")
         case .info: logger.info("\(message, privacy: .public)")
         case .warn: logger.warning("\(message, privacy: .public)")
         case .error: logger.error("\(message, privacy: .public)")
         }
-        let line = Self.formatter.string(from: Date()) + " [" + level.rawValue + "] " + message + "\n"
-        queue.async { append(line) }
+        queue.async { file.append(level, message) }
     }
+}
 
-    private static let formatter: ISO8601DateFormatter = {
+/// The on-disk half of AppLog: a rotating 256 KB file with repeats collapsed.
+/// Separate from AppLog so tests can give it their own directory and clock.
+/// Not thread-safe; AppLog serialises every call on its queue.
+final class AppLogFile {
+    let directory: URL
+    private let maxBytes: Int
+    private let now: () -> Date
+    private var throttle: LogThrottle
+    private let formatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         return formatter
     }()
 
-    /// Serialised by `queue`, so the throttle state needs no extra lock.
-    private static var throttle = LogThrottle()
+    init(directory: URL, maxBytes: Int = 256 * 1024, throttleWindow: TimeInterval = 5, now: @escaping () -> Date = Date.init) {
+        self.directory = directory
+        self.maxBytes = maxBytes
+        self.now = now
+        throttle = LogThrottle(window: throttleWindow)
+    }
 
-    private static func append(_ line: String) {
-        switch throttle.decide(line, at: Date()) {
+    var fileURL: URL { directory.appendingPathComponent("ipadn.log") }
+    var rotatedURL: URL { directory.appendingPathComponent("ipadn.previous.log") }
+
+    /// Repeats are judged on level and message only; the timestamp is added
+    /// afterwards, or every new second would count as a different line.
+    func append(_ level: AppLog.Level, _ message: String) {
+        let date = now()
+        let entry = "[" + level.rawValue + "] " + message
+        switch throttle.decide(entry, at: date) {
         case .drop:
             return
         case .write(let text):
-            writeToFile(text)
+            writeToFile(formatter.string(from: date) + " " + text + "\n")
         case .writeWithSummary(let text, let count):
-            let stamp = Self.formatter.string(from: Date())
-            writeToFile(stamp + " [I] previous line repeated " + String(count) + "x")
-            writeToFile(text)
+            let stamp = formatter.string(from: date)
+            writeToFile(stamp + " [I] previous line repeated " + String(count) + "x\n")
+            writeToFile(stamp + " " + text + "\n")
         }
     }
 
-    private static func writeToFile(_ line: String) {
+    private func writeToFile(_ line: String) {
         let fm = FileManager.default
         if !fm.fileExists(atPath: directory.path) {
             try? fm.createDirectory(at: directory, withIntermediateDirectories: true)

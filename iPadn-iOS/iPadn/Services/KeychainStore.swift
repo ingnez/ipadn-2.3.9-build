@@ -88,7 +88,7 @@ enum KeychainStore {
                 accounts.append(try JSONDecoder().decode(AppleAccount.self, from: data))
             } catch {
                 // Isolate the damaged account instead of failing every account.
-                AppLog.error("keychain account \(id) unreadable: \(error.localizedDescription)")
+                AppLog.error("keychain account \(AppLog.fingerprint(id)) unreadable: \(error.localizedDescription)")
             }
         }
         return accounts
