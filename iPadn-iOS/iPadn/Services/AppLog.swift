@@ -4,6 +4,43 @@ import OSLog
 /// Dependency-free logging: unified logging for live inspection plus a small
 /// rotating file so the moments before a crash or a failed install survive a
 /// relaunch and can be exported from the diagnostics screen.
+/// Collapses repeats of the same line inside a short window. A retry storm
+/// (offline HTTP, an installer that keeps reconnecting) would otherwise flush
+/// the 256 KB diagnostics file and push out the lines that explain the failure.
+/// Unified logging still receives every line; only the on-disk copy is thinned,
+/// and the count of dropped repeats is written once the storm stops.
+struct LogThrottle {
+    enum Decision: Equatable {
+        case write(String)
+        case writeWithSummary(String, suppressed: Int)
+        case drop
+    }
+
+    let window: TimeInterval
+    private var lastLine: String?
+    private var lastAt: Date?
+    private var suppressed = 0
+
+    init(window: TimeInterval = 5) { self.window = window }
+
+    mutating func decide(_ line: String, at now: Date) -> Decision {
+        defer {
+            lastLine = line
+            lastAt = now
+        }
+        if line == lastLine, let lastAt, now.timeIntervalSince(lastAt) < window {
+            suppressed += 1
+            return .drop
+        }
+        if suppressed > 0 {
+            let count = suppressed
+            suppressed = 0
+            return .writeWithSummary(line, suppressed: count)
+        }
+        return .write(line)
+    }
+}
+
 enum AppLog {
     enum Level: String {
         case debug = "D", info = "I", warn = "W", error = "E"
@@ -56,7 +93,23 @@ enum AppLog {
         return formatter
     }()
 
+    /// Serialised by `queue`, so the throttle state needs no extra lock.
+    private static var throttle = LogThrottle()
+
     private static func append(_ line: String) {
+        switch throttle.decide(line, at: Date()) {
+        case .drop:
+            return
+        case .write(let text):
+            writeToFile(text)
+        case .writeWithSummary(let text, let count):
+            let stamp = Self.formatter.string(from: Date())
+            writeToFile(stamp + " [I] previous line repeated " + String(count) + "x")
+            writeToFile(text)
+        }
+    }
+
+    private static func writeToFile(_ line: String) {
         let fm = FileManager.default
         if !fm.fileExists(atPath: directory.path) {
             try? fm.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -93,7 +93,8 @@ jobs:
           echo "simulator $UDID ($TYPE, $RUNTIME)"
           xcodebuild test-without-building -project iPadn.xcodeproj -scheme iPadn \
             -destination "id=$UDID" -derivedDataPath build/DerivedDataTests \
-            -only-testing:iPadnTests/DownloadRetryPolicyTests 2>&1 | tail -40
+            -only-testing:iPadnTests/DownloadRetryPolicyTests \
+            -only-testing:iPadnTests/LogThrottleTests 2>&1 | tail -60
           xcrun simctl delete "$UDID" || true
 
       - name: Upload IPA artefact
