@@ -868,7 +868,9 @@ private struct RootNoticeOverlay: View {
             }
             #if DEBUG
             // Deterministic geometry checks without changing real notice timing.
-            if LocalResources.isPreview && ProcessInfo.processInfo.arguments.contains("--notice-preview") { return }
+            // The Live Activity fixture's status stays up for the UI test to read.
+            if LocalResources.isPreview && (ProcessInfo.processInfo.arguments.contains("--notice-preview")
+                || ProcessInfo.processInfo.arguments.contains("--live-activity-preview")) { return }
             #endif
             // Longer notices (setup steps, other languages) stay up longer.
             let seconds = min(8, max(3.5, Double(message.count) / 14))

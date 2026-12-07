@@ -607,29 +607,61 @@ private final class BackgroundTime {
 /// screenshotted on a simulator; `--live-activity-single` shows one task.
 enum LiveActivityPreview {
     /// Returns a one-line status for the UI test to read from the notice
-    /// banner, so a run can tell "the request failed" from "the system did
-    /// not draw it on the Lock Screen". nil when the fixture is not asked for.
-    @MainActor @discardableResult static func startIfRequested() -> String? {
+    /// banner (which stays up under this argument), so a run can tell "the
+    /// request failed" from "the system did not draw it on the Lock Screen".
+    /// nil when the fixture is not asked for.
+    ///
+    /// ActivityKit only accepts a request from an app in the foreground, and
+    /// a `.task` on the root view can run while the scene is still becoming
+    /// active, so wait for `.active` first (as `DownloadActivity.refresh`
+    /// does) and retry a refused request a couple of times.
+    @MainActor static func startIfRequested() async -> String? {
         let arguments = ProcessInfo.processInfo.arguments
         guard arguments.contains("--live-activity-preview") else { return nil }
         guard #available(iOS 16.2, *) else { return "LA preview: unavailable before iOS 16.2" }
+        var waited = 0
+        while UIApplication.shared.applicationState != .active, waited < 50 {
+            try? await Task.sleep(nanoseconds: 100_000_000); waited += 1
+        }
+        let plugins = ((try? FileManager.default.contentsOfDirectory(atPath: Bundle.main.builtInPlugInsPath ?? "")) ?? [])
+            .sorted().joined(separator: ",")
         let enabled = ActivityAuthorizationInfo().areActivitiesEnabled
         let now = Date()
         let state = DownloadActivityAttributes.ContentState(
             phase: 0, name: "Preview App", count: arguments.contains("--live-activity-single") ? 1 : 2,
             written: 31_457_280, expected: 104_857_600, updated: now,
-            estimatedEnd: now.addingTimeInterval(120), speed: 1_048_576,
+            estimatedEnd: now.addingTimeInterval(600), speed: 1_048_576,
             leadKey: "job:" + UUID().uuidString, pausable: true)
-        do {
-            let activity = try Activity.request(attributes: DownloadActivityAttributes(),
-                                                content: ActivityContent(state: state, staleDate: nil))
-            let status = "LA preview: started enabled=\(enabled) state=\(activity.activityState) live=\(Activity<DownloadActivityAttributes>.activities.count)"
-            AppLog.info(status)
-            return status
-        } catch {
-            let status = "LA preview: failed enabled=\(enabled) error=\(error)"
-            AppLog.warn(status)
-            return status
+        var failures: [String] = []
+        for attempt in 1...3 {
+            do {
+                let activity = try Activity.request(attributes: DownloadActivityAttributes(),
+                                                    content: ActivityContent(state: state, staleDate: nil))
+                observe(activity)
+                let status = "LA preview: started attempt=\(attempt) app=\(UIApplication.shared.applicationState.rawValue) waited=\(waited) "
+                    + "enabled=\(enabled) state=\(activity.activityState) live=\(Activity<DownloadActivityAttributes>.activities.count) "
+                    + "plugins=[\(plugins)]" + (failures.isEmpty ? "" : " earlier=\(failures.joined(separator: "|"))")
+                AppLog.info(status)
+                return status
+            } catch {
+                failures.append(String(describing: error))
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        let status = "LA preview: failed app=\(UIApplication.shared.applicationState.rawValue) waited=\(waited) enabled=\(enabled) "
+            + "plugins=[\(plugins)] errors=\(failures.joined(separator: "|"))"
+        AppLog.warn(status)
+        return status
+    }
+
+    /// Logs every state change of the fixture activity, so the simulator log
+    /// shows whether the system ended or dismissed it before the Lock Screen.
+    @available(iOS 16.2, *) @MainActor
+    private static func observe(_ activity: Activity<DownloadActivityAttributes>) {
+        Task {
+            for await state in activity.activityStateUpdates {
+                AppLog.info("LA preview: activity \(activity.id) state -> \(state)")
+            }
         }
     }
 }

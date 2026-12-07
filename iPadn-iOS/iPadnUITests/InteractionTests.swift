@@ -1164,22 +1164,34 @@ final class InteractionTests: XCTestCase {
         let app = Self.launchableApp()
         app.launchArguments = Self.languageArguments + ["--visual-preview", "--live-activity-preview"]
         app.launch()
-        // The app reports how the request went in its notice banner, so a
-        // failure here says whether ActivityKit refused the activity or the
-        // system simply did not draw it on the Lock Screen.
-        let status = app.buttons["notice.banner"]
-        XCTAssertTrue(status.waitForExistence(timeout: 10), "the fixture reports its Live Activity request")
+        // The app reports how the request went in its notice banner (kept on
+        // screen under this argument), so a failure here says whether
+        // ActivityKit refused the activity or the system did not draw it.
+        let status = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
+                                                      "notice.banner", "LA preview")).firstMatch
+        let reported = status.waitForExistence(timeout: 20)
+        let appShot = XCTAttachment(screenshot: app.screenshot())
+        appShot.name = "e2-app-after-request"; appShot.lifetime = .keepAlways; add(appShot)
+        guard reported else {
+            let tree = XCTAttachment(string: app.debugDescription)
+            tree.name = "e2-app-tree"; tree.lifetime = .keepAlways; add(tree)
+            XCTFail("the fixture did not report its Live Activity request within 20 s")
+            return
+        }
         let report = status.label
         let note = XCTAttachment(string: report)
         note.name = "e2-request-status"; note.lifetime = .keepAlways; add(note)
-        XCTAssertTrue(report.contains("started"), "Activity.request: \(report)")
+        XCTAssertTrue(report.hasPrefix("LA preview: started"), "Activity.request: \(report)")
         // Give the widget extension time to render before locking.
         sleep(5)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        // Widget buttons reach SpringBoard's accessibility tree with their
+        // label; the element type they get there is not guaranteed to be
+        // Button, so match the exact label on any element.
         let labelled = NSPredicate(format: "label IN %@ OR identifier == %@", ["暂停此项", "Pause This"], "live-activity.pause-one")
         let labelledAll = NSPredicate(format: "label IN %@ OR identifier == %@", ["全部暂停", "Pause All"], "live-activity.pause")
-        let one = springboard.buttons.matching(labelled).firstMatch
-        let all = springboard.buttons.matching(labelledAll).firstMatch
+        let one = springboard.descendants(matching: .any).matching(labelled).firstMatch
+        let all = springboard.descendants(matching: .any).matching(labelledAll).firstMatch
         XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
         sleep(2)
         XCUIDevice.shared.press(.home)
@@ -1188,16 +1200,20 @@ final class InteractionTests: XCTestCase {
         shot.name = "e2-lock-screen"; shot.lifetime = .keepAlways; add(shot)
         var found = one.waitForExistence(timeout: 15)
         if !found {
-            // Some simulator images only show activities in the Notification
-            // Centre list: unlock to the Home Screen and pull it down.
             let tree = XCTAttachment(string: springboard.debugDescription)
             tree.name = "e2-lock-screen-tree"; tree.lifetime = .keepAlways; add(tree)
+            // Some simulator images only list activities in the Notification
+            // Centre: unlock to the Home Screen and pull it down.
             springboard.swipeUp()
             sleep(2)
             let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.0))
             top.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6)))
             sleep(3)
             found = one.waitForExistence(timeout: 10)
+            if !found {
+                let centre = XCTAttachment(string: springboard.debugDescription)
+                centre.name = "e2-notification-centre-tree"; centre.lifetime = .keepAlways; add(centre)
+            }
         }
         let again = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         again.name = "e2-lock-screen-after-wait"; again.lifetime = .keepAlways; add(again)

@@ -4,6 +4,11 @@ name: Build iPadn v2.3.9 (unsigned)
 # No signing identities, no Apple account, nothing published anywhere.
 on:
   workflow_dispatch:
+    inputs:
+      la_only:
+        description: 'Diagnose only: skip the full unit/UI suites, still build the IPA and run the Lock Screen Live Activity test'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -82,43 +87,54 @@ jobs:
           exit "$status"
 
       - name: Unit tests (all of iPadnTests, blocking)
+        if: ${{ !inputs.la_only }}
         run: bash scripts/ci_run_tests.sh unit
 
       - name: UI tests (all of iPadnUITests, blocking)
-        if: success() || failure()
-        # The Lock Screen screenshot test needs a Live Activity on the
-        # simulator Lock Screen, which the runner has not shown so far; it
-        # runs in its own non-blocking step below.
+        if: ${{ !inputs.la_only && (success() || failure()) }}
+        # The Lock Screen test runs in its own step below on a simulator that
+        # step boots itself, so its system log can be read while it is up.
         run: bash scripts/ci_run_tests.sh ui -skip-testing:iPadnUITests/InteractionTests/testLiveActivityLockScreenShowsPauseButtons
 
-      - name: Live Activity Lock Screen screenshot (non-blocking)
+      - name: Live Activity Lock Screen pause buttons (blocking)
         if: success() || failure()
-        continue-on-error: true
         run: |
           set -o pipefail
           [ -d build/DerivedDataTests ] || { echo "no test build"; exit 1; }
-          RUNTIME=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]*' | tail -1)
-          TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]-Pro' | tail -1)
-          [ -n "$TYPE" ] || TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]' | tail -1)
+          RUNTIME=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]*' | sort -V | tail -1)
+          TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]-Pro' | sort -V | tail -1)
+          [ -n "$TYPE" ] || TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]' | sort -V | tail -1)
           UDID=$(xcrun simctl create iPadnLiveActivity "$TYPE" "$RUNTIME")
           echo "simulator $UDID ($TYPE, $RUNTIME)"
+          # Boot it here (xcodebuild then leaves it running), so the system
+          # log can be streamed during the test and read afterwards.
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          mkdir -p build/la-shots
+          xcrun simctl spawn "$UDID" log stream --level debug --style compact \
+            --predicate 'subsystem == "app.local.iPadn" OR subsystem CONTAINS[c] "activitykit" OR process == "chronod" OR process == "liveactivitiesd" OR process == "iPadnLiveActivity" OR (process == "SpringBoard" AND eventMessage CONTAINS[c] "activit")' \
+            > build/la-shots/sim-log.txt 2>&1 &
+          LOGPID=$!
           set +e
           xcodebuild test-without-building -project iPadn.xcodeproj -scheme iPadn \
             -destination "id=$UDID" -derivedDataPath build/DerivedDataTests \
             -resultBundlePath build/la.xcresult \
             -only-testing:iPadnUITests/InteractionTests/testLiveActivityLockScreenShowsPauseButtons > build/latest.log 2>&1
           status=$?
+          xcrun simctl io "$UDID" screenshot build/la-shots/simctl-after-test.png || true
+          kill "$LOGPID" 2>/dev/null; wait "$LOGPID" 2>/dev/null
           grep -E "Test Case .*(passed|failed|skipped)|error: -\[|\*\* TEST" build/latest.log | head -20
-          mkdir -p build/la-shots
           python3 scripts/ci_export_attachments.py build/la.xcresult build/la-shots \
             --keep testLiveActivityLockScreenShowsPauseButtons || true
-          ls -la build/la-shots | head -30
-          # What ActivityKit, chronod and the widget extension said, so a
-          # missing card can be told apart from a refused or crashed one.
-          xcrun simctl spawn "$UDID" log show --last 15m --style compact \
-            --predicate 'process == "iPadn" OR process CONTAINS[c] "LiveActivity" OR process == "chronod" OR process == "liveactivitiesd" OR eventMessage CONTAINS[c] "app.local.iPadn"' \
-            2>&1 | tail -4000 > build/la-shots/sim-log.txt || true
-          grep -iE "activit|widget|iPadn" build/la-shots/sim-log.txt | grep -iE "error|fail|denied|crash|not |invalid|LA preview" | tail -60 || true
+          # Crash reports of the widget extension or the app, if one died.
+          find ~/Library/Logs/DiagnosticReports -type f -newer build/testbuild.log 2>/dev/null \
+            | grep -i -E 'iPadn|chronod' | head -5 | while read -r f; do cp "$f" build/la-shots/; done
+          cp build/latest.log build/la-shots/xcodebuild.log
+          ls -la build/la-shots | head -40
+          echo "== request status:"; cat build/la-shots/*e2-request-status* 2>/dev/null; echo
+          echo "== log lines (LA preview, errors):"
+          grep -iE "LA preview|error|fail|denied|crash|invalid|not allowed" build/la-shots/sim-log.txt | tail -80 || true
+          xcrun simctl shutdown "$UDID" || true
           xcrun simctl delete "$UDID" || true
           exit "$status"
 
