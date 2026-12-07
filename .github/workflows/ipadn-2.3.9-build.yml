@@ -99,11 +99,62 @@ jobs:
             -only-testing:iPadnTests/LogRedactionTests \
             -only-testing:iPadnTests/LegacyBackupImportTests \
             -only-testing:iPadnTests/AccountBackupTests \
-            -only-testing:iPadnTests/DownloadConcurrencyTests > build/test.log 2>&1
+            -only-testing:iPadnTests/DownloadConcurrencyTests \
+            -only-testing:iPadnTests/PackageFinishEquivalenceTests \
+            -only-testing:iPadnTests/LiveActivityPauseTests > build/test.log 2>&1
           status=$?
           set -e
           grep -E "Test Case .*(passed|failed|skipped)|error: -\[|XCTAssert|Executed [0-9]+ test|TEST (EXECUTE )?(SUCCEEDED|FAILED)|\*\* TEST" build/test.log | head -400
           tail -30 build/test.log
+          xcrun simctl delete "$UDID" || true
+          exit "$status"
+
+      - name: UI tests (A1 store flows, blocking)
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          [ -d build/DerivedDataTests ] || { echo "no test build"; exit 1; }
+          RUNTIME=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]*' | tail -1)
+          TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]-Pro' | tail -1)
+          [ -n "$TYPE" ] || TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]' | tail -1)
+          UDID=$(xcrun simctl create iPadnUITests "$TYPE" "$RUNTIME")
+          echo "simulator $UDID ($TYPE, $RUNTIME)"
+          set +e
+          xcodebuild test-without-building -project iPadn.xcodeproj -scheme iPadn \
+            -destination "id=$UDID" -derivedDataPath build/DerivedDataTests \
+            -resultBundlePath build/ui.xcresult \
+            -only-testing:iPadnUITests/InteractionTests/testStoreFlowSearchFieldTypesAndClears \
+            -only-testing:iPadnUITests/InteractionTests/testStoreFlowUnfollowFromDetailUpdatesTheFollowedList \
+            -only-testing:iPadnUITests/InteractionTests/testStoreFlowSettingsSwitchFlipsAndStays \
+            -only-testing:iPadnUITests/InteractionTests/testStoreFlowVersionPageListsVersions > build/uitest.log 2>&1
+          status=$?
+          set -e
+          grep -E "Test Case .*(passed|failed|skipped)|error: -\[|Executed [0-9]+ test|\*\* TEST" build/uitest.log | head -80
+          tail -15 build/uitest.log
+          xcrun simctl delete "$UDID" || true
+          exit "$status"
+
+      - name: Live Activity Lock Screen screenshot (non-blocking)
+        if: success() || failure()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          [ -d build/DerivedDataTests ] || { echo "no test build"; exit 1; }
+          RUNTIME=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]*' | tail -1)
+          TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]-Pro' | tail -1)
+          [ -n "$TYPE" ] || TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]' | tail -1)
+          UDID=$(xcrun simctl create iPadnLiveActivity "$TYPE" "$RUNTIME")
+          echo "simulator $UDID ($TYPE, $RUNTIME)"
+          set +e
+          xcodebuild test-without-building -project iPadn.xcodeproj -scheme iPadn \
+            -destination "id=$UDID" -derivedDataPath build/DerivedDataTests \
+            -resultBundlePath build/la.xcresult \
+            -only-testing:iPadnUITests/InteractionTests/testLiveActivityLockScreenShowsPauseButtons > build/latest.log 2>&1
+          status=$?
+          grep -E "Test Case .*(passed|failed|skipped)|error: -\[|\*\* TEST" build/latest.log | head -20
+          mkdir -p build/la-shots
+          xcrun xcresulttool export attachments --path build/la.xcresult --output-path build/la-shots 2>&1 | tail -5
+          ls -la build/la-shots | head -20
           xcrun simctl delete "$UDID" || true
           exit "$status"
 
@@ -116,6 +167,8 @@ jobs:
             iPadn-iOS/out/*.ipa
             iPadn-iOS/build/build.log
             iPadn-iOS/build/test.log
+            iPadn-iOS/build/uitest.log
+            iPadn-iOS/build/la-shots/
           if-no-files-found: warn
           compression-level: 0
           retention-days: 14

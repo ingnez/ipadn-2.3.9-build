@@ -225,6 +225,9 @@ struct iPadnApp: App {
                     guard !LocalResources.isPreview, store.settings.appUpdateCheck else { return }
                     await store.checkAppUpdate()
                 }
+                #if DEBUG
+                .task { LiveActivityPreview.startIfRequested() }
+                #endif
         }
         .onChange(of: scenePhase) { phase in
             if !LocalResources.isPreview { AppLock.shared.sceneChanged(to: phase) }

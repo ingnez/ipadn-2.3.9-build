@@ -600,3 +600,28 @@ private final class BackgroundTime {
         UIApplication.shared.endBackgroundTask(id); id = .invalid
     }
 }
+
+#if DEBUG
+/// UI-test fixture (round 3, E2): `--live-activity-preview` starts one fixed
+/// download Live Activity so the Lock Screen buttons can be checked and
+/// screenshotted on a simulator; `--live-activity-single` shows one task.
+enum LiveActivityPreview {
+    @MainActor static func startIfRequested() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("--live-activity-preview"), #available(iOS 16.2, *) else { return }
+        let now = Date()
+        let state = DownloadActivityAttributes.ContentState(
+            phase: 0, name: "Preview App", count: arguments.contains("--live-activity-single") ? 1 : 2,
+            written: 31_457_280, expected: 104_857_600, updated: now,
+            estimatedEnd: now.addingTimeInterval(120), speed: 1_048_576,
+            leadKey: "job:" + UUID().uuidString, pausable: true)
+        do {
+            _ = try Activity.request(attributes: DownloadActivityAttributes(),
+                                     content: ActivityContent(state: state, staleDate: nil))
+            AppLog.info("live activity preview started")
+        } catch {
+            AppLog.warn("live activity preview failed: \(error.localizedDescription)")
+        }
+    }
+}
+#endif

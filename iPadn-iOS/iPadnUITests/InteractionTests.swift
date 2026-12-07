@@ -1123,6 +1123,31 @@ final class InteractionTests: XCTestCase {
         app.terminate()
     }
 
+    /// E2 on a simulator: a fixed download Live Activity with two tasks shows
+    /// 暂停此项 and 全部暂停 on the Lock Screen. The widget follows the system
+    /// language, so either the Chinese or the English label counts.
+    func testLiveActivityLockScreenShowsPauseButtons() throws {
+        guard #available(iOS 17.0, *) else { throw XCTSkip("Lock Screen buttons need iOS 17") }
+        let app = Self.launchableApp()
+        app.launchArguments = Self.languageArguments + ["--visual-preview", "--live-activity-preview"]
+        app.launch()
+        sleep(3)
+        XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        sleep(2)
+        XCUIDevice.shared.press(.home)
+        sleep(3)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "e2-lock-screen"; shot.lifetime = .keepAlways; add(shot)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let one = springboard.buttons.matching(NSPredicate(format: "label IN %@", ["暂停此项", "Pause This"])).firstMatch
+        let all = springboard.buttons.matching(NSPredicate(format: "label IN %@", ["全部暂停", "Pause All"])).firstMatch
+        let found = one.waitForExistence(timeout: 10)
+        let again = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        again.name = "e2-lock-screen-after-wait"; again.lifetime = .keepAlways; add(again)
+        XCTAssertTrue(found, "pause-this button on the Lock Screen")
+        XCTAssertTrue(all.exists, "pause-all button on the Lock Screen")
+    }
+
     private func revealActions(on element: XCUIElement) {
         // A partial swipe deliberately tests the revealed button separately
         // from the full-swipe commit threshold.
