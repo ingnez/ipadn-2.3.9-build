@@ -71,14 +71,37 @@ jobs:
           cp build/iPadn-lite-unsigned.ipa "out/iPadn-2.3.9-$(date +%Y%m%d)-lite-unsigned.ipa"
           shasum -a 256 out/*.ipa
 
+      - name: Build for testing
+        run: |
+          set -o pipefail
+          set +e
+          xcodebuild build-for-testing -project iPadn.xcodeproj -scheme iPadn \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedDataTests > build/testbuild.log 2>&1
+          status=$?
+          grep -E "error:" build/testbuild.log | head -40
+          tail -5 build/testbuild.log
+          exit "$status"
+
+      - name: Unit tests (all of iPadnTests, baseline)
+        run: bash scripts/ci_run_tests.sh unit
+
+      - name: UI tests (all of iPadnUITests, baseline)
+        if: success() || failure()
+        run: bash scripts/ci_run_tests.sh ui
+
       - name: Upload IPA artefact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ipadn-2.3.9-unsigned
+          name: ipadn-2.3.9-master-baseline
           path: |
             iPadn-iOS/out/*.ipa
             iPadn-iOS/build/build.log
+            iPadn-iOS/build/testbuild.log
+            iPadn-iOS/build/unit-test.log
+            iPadn-iOS/build/ui-test.log
+            iPadn-iOS/build/*-failures.txt
           if-no-files-found: warn
           compression-level: 0
           retention-days: 14
