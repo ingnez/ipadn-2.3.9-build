@@ -42,10 +42,13 @@ cmake -S unicorn -B unicorn-build \
   -DCMAKE_C_FLAGS="-target arm64-apple-ios$DEPLOYMENT_TARGET -Os -ffunction-sections -fdata-sections" \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
   -DUNICORN_ARCH=x86 -DUNICORN_INTERPRETER=ON \
-  -DUNICORN_BUILD_TESTS=OFF -DUNICORN_INSTALL=OFF
+  -DUNICORN_BUILD_TESTS=OFF -DUNICORN_INSTALL=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 # Never ship a JIT build: ordinary signed iPhone apps cannot execute it.
 grep -Eq '^UNICORN_INTERPRETER:BOOL=ON$' unicorn-build/CMakeCache.txt
 cmake --build unicorn-build --parallel 4
+# Record which -O the interpreter core was really compiled with (the last one wins).
+echo "unicorn tci.c optimisation flags: $(jq -r '[.[] | select(.file | endswith("tcg/tci.c"))][0].command' \
+  unicorn-build/compile_commands.json | tr ' ' '\n' | grep -E '^-O[0-3sz]?$' | tr '\n' ' ')"
 cp unicorn-build/libunicorn.a "$output/libunicorn.a"
 xcrun nm -g "$output/libunicorn.a" | grep ' T _uc_emu_start$' >/dev/null
 
