@@ -33,7 +33,7 @@ build() {
   flags=$(jq -r '[.[] | select(.file | endswith("tcg/tci.c"))][0].command' "build-$name/compile_commands.json" \
           | tr ' ' '\n' | grep -E '^-O[0-3sz]?$' | tr '\n' ' ' || true)
   echo "flags[$name] tci.c: ${flags:-none}"
-  echo "text[$name] $(size -m "build-$name/libunicorn.a" 2>/dev/null | awk '/Section __text:/ {s+=$3} END {print s}') bytes (__text, all objects)"
+  echo "text[$name] $(size -m "build-$name/libunicorn.a" 2>/dev/null | awk '/__text/ {s+=$NF} END {print s+0}') bytes (__text, all objects)"
   echo "archive[$name] $(stat -f %z "build-$name/libunicorn.a") bytes"
   xcrun clang -O2 -I unicorn/include "$project_root/scripts/bench_unicorn_tci.c" \
     "build-$name/libunicorn.a" -lpthread -lm -o "bench-$name"
