@@ -39,7 +39,7 @@ export SDKROOT CC IPHONEOS_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
 cmake -S unicorn -B unicorn-build \
   -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$SDKROOT" \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
-  -DCMAKE_C_FLAGS="-target arm64-apple-ios$DEPLOYMENT_TARGET -Os -ffunction-sections -fdata-sections" \
+  -DCMAKE_C_FLAGS="-target arm64-apple-ios$DEPLOYMENT_TARGET" \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
   -DUNICORN_ARCH=x86 -DUNICORN_INTERPRETER=ON \
   -DUNICORN_BUILD_TESTS=OFF -DUNICORN_INSTALL=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
@@ -47,6 +47,9 @@ cmake -S unicorn -B unicorn-build \
 grep -Eq '^UNICORN_INTERPRETER:BOOL=ON$' unicorn-build/CMakeCache.txt
 cmake --build unicorn-build --parallel 4
 # Record which -O the interpreter core was really compiled with (the last one wins).
+# F3 (round 3): -Os stays off. Forced -Os made the interpreter's hot loop 11.5%
+# slower (median of 10, scripts/bench_unicorn_tci.sh, CI run 47730505238), and
+# the -Os this script carried before never took effect (-O3 came after it).
 echo "unicorn tci.c optimisation flags: $(jq -r '[.[] | select(.file | endswith("tcg/tci.c"))][0].command' \
   unicorn-build/compile_commands.json | tr ' ' '\n' | grep -E '^-O[0-3sz]?$' | tr '\n' ' ')"
 cp unicorn-build/libunicorn.a "$output/libunicorn.a"
