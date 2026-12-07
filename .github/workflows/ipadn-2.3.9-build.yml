@@ -110,8 +110,15 @@ jobs:
           status=$?
           grep -E "Test Case .*(passed|failed|skipped)|error: -\[|\*\* TEST" build/latest.log | head -20
           mkdir -p build/la-shots
-          xcrun xcresulttool export attachments --path build/la.xcresult --output-path build/la-shots 2>&1 | tail -5
-          ls -la build/la-shots | head -20
+          python3 scripts/ci_export_attachments.py build/la.xcresult build/la-shots \
+            --keep testLiveActivityLockScreenShowsPauseButtons || true
+          ls -la build/la-shots | head -30
+          # What ActivityKit, chronod and the widget extension said, so a
+          # missing card can be told apart from a refused or crashed one.
+          xcrun simctl spawn "$UDID" log show --last 15m --style compact \
+            --predicate 'process == "iPadn" OR process CONTAINS[c] "LiveActivity" OR process == "chronod" OR process == "liveactivitiesd" OR eventMessage CONTAINS[c] "app.local.iPadn"' \
+            2>&1 | tail -4000 > build/la-shots/sim-log.txt || true
+          grep -iE "activit|widget|iPadn" build/la-shots/sim-log.txt | grep -iE "error|fail|denied|crash|not |invalid|LA preview" | tail -60 || true
           xcrun simctl delete "$UDID" || true
           exit "$status"
 
@@ -128,6 +135,7 @@ jobs:
             iPadn-iOS/build/ui-test.log
             iPadn-iOS/build/*-failures.txt
             iPadn-iOS/build/la-shots/
+            iPadn-iOS/build/ui-shots/
           if-no-files-found: warn
           compression-level: 0
           retention-days: 14

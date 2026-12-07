@@ -714,12 +714,29 @@ final class InteractionTests: XCTestCase {
         let edit = app.buttons["downloads.edit"]
         XCTAssertTrue(edit.waitForExistence(timeout: 10)); edit.tap()
         let task = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "download.select.")).firstMatch
-        XCTAssertTrue(task.waitForExistence(timeout: 5)); task.tap()
-        app.buttons["downloads.delete-selected"].tap()
+        XCTAssertTrue(task.waitForExistence(timeout: 5))
+        // At the largest text size a row can be taller than the room above the
+        // edit bar, so a tap at its centre may land on the bar instead. Tap its
+        // top edge; if nothing got selected, fall back to Select All. Either
+        // way the count label must say something is selected before Delete.
+        task.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.08)).tap()
+        let count = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ AND NOT (label BEGINSWITH %@)", "已选 ", "已选 0 ")).firstMatch
+        if !count.waitForExistence(timeout: 3) {
+            attach("24a-row-tap-did-not-select", app: app)
+            let all = app.buttons["downloads.select-all"]
+            XCTAssertTrue(all.waitForExistence(timeout: 5)); all.tap()
+        }
+        XCTAssertTrue(count.waitForExistence(timeout: 5), "a task must be selected before Delete")
+        let selectedLabel = count.label
+        let deleteSelected = app.buttons["downloads.delete-selected"]
+        XCTAssertTrue(deleteSelected.waitForExistence(timeout: 5))
+        XCTAssertTrue(deleteSelected.isEnabled, "Delete must be enabled once a task is selected")
+        deleteSelected.tap()
         // The confirmation is the system alert; at the largest text size it
         // must stay on screen with its message and both buttons reachable.
         let alert = deleteConfirmation(in: app)
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        if !alert.waitForExistence(timeout: 5) { attach("24b-no-alert-after-delete", app: app) }
+        XCTAssertTrue(alert.exists, "Delete Selected must ask in the system alert")
         XCTAssertGreaterThanOrEqual(alert.frame.minX, 0)
         XCTAssertLessThanOrEqual(alert.frame.maxX, app.frame.maxX)
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已下载的安装包也会一并删除")).firstMatch.exists)
@@ -731,7 +748,7 @@ final class InteractionTests: XCTestCase {
         attach("24-accessible-confirmation", app: app)
         for _ in 0..<4 where !cancel.isHittable { alert.swipeUp() }
         cancel.tap()
-        XCTAssertTrue(app.staticTexts["已选 1 项"].waitForExistence(timeout: 5), "Cancel must preserve the selected task")
+        XCTAssertTrue(app.staticTexts[selectedLabel].waitForExistence(timeout: 5), "Cancel must preserve the selection")
     }
 
     // Keep every list size under its own unchanged per-test watchdog.
@@ -1147,20 +1164,44 @@ final class InteractionTests: XCTestCase {
         let app = Self.launchableApp()
         app.launchArguments = Self.languageArguments + ["--visual-preview", "--live-activity-preview"]
         app.launch()
-        sleep(3)
+        // The app reports how the request went in its notice banner, so a
+        // failure here says whether ActivityKit refused the activity or the
+        // system simply did not draw it on the Lock Screen.
+        let status = app.buttons["notice.banner"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10), "the fixture reports its Live Activity request")
+        let report = status.label
+        let note = XCTAttachment(string: report)
+        note.name = "e2-request-status"; note.lifetime = .keepAlways; add(note)
+        XCTAssertTrue(report.contains("started"), "Activity.request: \(report)")
+        // Give the widget extension time to render before locking.
+        sleep(5)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let labelled = NSPredicate(format: "label IN %@ OR identifier == %@", ["暂停此项", "Pause This"], "live-activity.pause-one")
+        let labelledAll = NSPredicate(format: "label IN %@ OR identifier == %@", ["全部暂停", "Pause All"], "live-activity.pause")
+        let one = springboard.buttons.matching(labelled).firstMatch
+        let all = springboard.buttons.matching(labelledAll).firstMatch
         XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
         sleep(2)
         XCUIDevice.shared.press(.home)
         sleep(3)
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "e2-lock-screen"; shot.lifetime = .keepAlways; add(shot)
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let one = springboard.buttons.matching(NSPredicate(format: "label IN %@", ["暂停此项", "Pause This"])).firstMatch
-        let all = springboard.buttons.matching(NSPredicate(format: "label IN %@", ["全部暂停", "Pause All"])).firstMatch
-        let found = one.waitForExistence(timeout: 10)
+        var found = one.waitForExistence(timeout: 15)
+        if !found {
+            // Some simulator images only show activities in the Notification
+            // Centre list: unlock to the Home Screen and pull it down.
+            let tree = XCTAttachment(string: springboard.debugDescription)
+            tree.name = "e2-lock-screen-tree"; tree.lifetime = .keepAlways; add(tree)
+            springboard.swipeUp()
+            sleep(2)
+            let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.0))
+            top.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6)))
+            sleep(3)
+            found = one.waitForExistence(timeout: 10)
+        }
         let again = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         again.name = "e2-lock-screen-after-wait"; again.lifetime = .keepAlways; add(again)
-        XCTAssertTrue(found, "pause-this button on the Lock Screen")
+        XCTAssertTrue(found, "pause-this button on the Lock Screen (\(report))")
         XCTAssertTrue(all.exists, "pause-all button on the Lock Screen")
     }
 

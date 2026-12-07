@@ -606,9 +606,14 @@ private final class BackgroundTime {
 /// download Live Activity so the Lock Screen buttons can be checked and
 /// screenshotted on a simulator; `--live-activity-single` shows one task.
 enum LiveActivityPreview {
-    @MainActor static func startIfRequested() {
+    /// Returns a one-line status for the UI test to read from the notice
+    /// banner, so a run can tell "the request failed" from "the system did
+    /// not draw it on the Lock Screen". nil when the fixture is not asked for.
+    @MainActor @discardableResult static func startIfRequested() -> String? {
         let arguments = ProcessInfo.processInfo.arguments
-        guard arguments.contains("--live-activity-preview"), #available(iOS 16.2, *) else { return }
+        guard arguments.contains("--live-activity-preview") else { return nil }
+        guard #available(iOS 16.2, *) else { return "LA preview: unavailable before iOS 16.2" }
+        let enabled = ActivityAuthorizationInfo().areActivitiesEnabled
         let now = Date()
         let state = DownloadActivityAttributes.ContentState(
             phase: 0, name: "Preview App", count: arguments.contains("--live-activity-single") ? 1 : 2,
@@ -616,11 +621,15 @@ enum LiveActivityPreview {
             estimatedEnd: now.addingTimeInterval(120), speed: 1_048_576,
             leadKey: "job:" + UUID().uuidString, pausable: true)
         do {
-            _ = try Activity.request(attributes: DownloadActivityAttributes(),
-                                     content: ActivityContent(state: state, staleDate: nil))
-            AppLog.info("live activity preview started")
+            let activity = try Activity.request(attributes: DownloadActivityAttributes(),
+                                                content: ActivityContent(state: state, staleDate: nil))
+            let status = "LA preview: started enabled=\(enabled) state=\(activity.activityState) live=\(Activity<DownloadActivityAttributes>.activities.count)"
+            AppLog.info(status)
+            return status
         } catch {
-            AppLog.warn("live activity preview failed: \(error.localizedDescription)")
+            let status = "LA preview: failed enabled=\(enabled) error=\(error)"
+            AppLog.warn(status)
+            return status
         }
     }
 }

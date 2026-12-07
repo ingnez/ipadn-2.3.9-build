@@ -62,9 +62,14 @@ final class DownloadRetryPolicyTests: XCTestCase {
         // Nonsense progress never asks for less than the finish overhead or more than a fresh start.
         XCTAssertEqual(DownloadRetryPolicy.requiredBytes(expected: expected, downloaded: expected * 2), expected / 4 + headroom)
         XCTAssertEqual(DownloadRetryPolicy.requiredBytes(expected: expected, downloaded: -1), DownloadRetryPolicy.requiredBytes(expected: expected))
-        // 1.5 GB free: a fresh 4 GB download is refused, the 90% resume fits.
-        XCTAssertFalse(DownloadRetryPolicy.hasRoom(expected: expected, available: gb * 3 / 2))
-        XCTAssertTrue(DownloadRetryPolicy.hasRoom(expected: expected, downloaded: downloaded, available: gb * 3 / 2))
+        // 1.6 GB free: a fresh 4 GB download (needs ~5.1 GB) is refused, the
+        // 90% resume fits: ~0.4 GB left + 1 GB finish overhead + 128 MB ≈ 1.53 GB.
+        // (1.5 GB was the old figure and is ~25 MB short of that total.)
+        let free = gb * 8 / 5
+        XCTAssertFalse(DownloadRetryPolicy.hasRoom(expected: expected, available: free))
+        XCTAssertTrue(DownloadRetryPolicy.hasRoom(expected: expected, downloaded: downloaded, available: free))
+        XCTAssertFalse(DownloadRetryPolicy.hasRoom(expected: expected, downloaded: downloaded,
+                                                   available: DownloadRetryPolicy.requiredBytes(expected: expected, downloaded: downloaded) - 1))
     }
 
     func testRoomCheckBoundaries() {

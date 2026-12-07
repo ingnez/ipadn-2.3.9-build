@@ -34,5 +34,11 @@ grep -E "Executed [0-9]+ test|\*\* TEST" "build/$kind-test.log" | tail -6
 echo "== distinct failing tests ($(wc -l < "build/$kind-failures.txt")):"
 cat "build/$kind-failures.txt"
 tail -8 "build/$kind-test.log"
+if [ "$kind" = ui ]; then
+  # Screenshots and debug text of failed tests (and of the largest-text
+  # confirmation flow) for the artefact; recordings are left out.
+  python3 scripts/ci_export_attachments.py "build/$kind.xcresult" build/ui-shots \
+    --failures "build/$kind-failures.txt" --keep testCompactNoticeAndAccessibleConfirmation || true
+fi
 xcrun simctl delete "$UDID" || true
 exit "$status"

@@ -232,7 +232,7 @@ struct iPadnApp: App {
                     await store.checkAppUpdate()
                 }
                 #if DEBUG
-                .task { LiveActivityPreview.startIfRequested() }
+                .task { if let status = LiveActivityPreview.startIfRequested() { store.infoMessage = status } }
                 #endif
         }
         .onChange(of: scenePhase) { phase in
