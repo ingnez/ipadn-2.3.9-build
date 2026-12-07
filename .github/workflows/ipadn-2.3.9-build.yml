@@ -71,11 +71,9 @@ jobs:
           cp build/iPadn-lite-unsigned.ipa "out/iPadn-2.3.9-$(date +%Y%m%d)-lite-unsigned.ipa"
           shasum -a 256 out/*.ipa
 
-      - name: Unit tests (download retry rules)
-        # Compiles the test target and runs DownloadRetryPolicyTests. Non-blocking:
-        # the unsigned runner sometimes cannot boot a simulator, and that must not
-        # cost the IPA; the log still says whether the tests ran.
-        continue-on-error: true
+      - name: Unit tests (round 2 + round 3 suites)
+        # Blocking: a failed or unbuildable test now fails the run. The IPA
+        # was already built above and the upload step runs regardless.
         run: |
           set -o pipefail
           set +e
@@ -91,11 +89,23 @@ jobs:
           TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]' | tail -1)
           UDID=$(xcrun simctl create iPadnUnitTests "$TYPE" "$RUNTIME")
           echo "simulator $UDID ($TYPE, $RUNTIME)"
+          set +e
           xcodebuild test-without-building -project iPadn.xcodeproj -scheme iPadn \
             -destination "id=$UDID" -derivedDataPath build/DerivedDataTests \
             -only-testing:iPadnTests/DownloadRetryPolicyTests \
-            -only-testing:iPadnTests/LogThrottleTests 2>&1 | tail -60
+            -only-testing:iPadnTests/LogThrottleTests \
+            -only-testing:iPadnTests/LocalizationRound3Tests \
+            -only-testing:iPadnTests/DownloadNetworkStubTests \
+            -only-testing:iPadnTests/LogRedactionTests \
+            -only-testing:iPadnTests/LegacyBackupImportTests \
+            -only-testing:iPadnTests/AccountBackupTests \
+            -only-testing:iPadnTests/DownloadConcurrencyTests > build/test.log 2>&1
+          status=$?
+          set -e
+          grep -E "Test Case .*(passed|failed|skipped)|error: -\[|XCTAssert|Executed [0-9]+ test|TEST (EXECUTE )?(SUCCEEDED|FAILED)|\*\* TEST" build/test.log | head -400
+          tail -30 build/test.log
           xcrun simctl delete "$UDID" || true
+          exit "$status"
 
       - name: Upload IPA artefact
         if: always()
@@ -105,8 +115,28 @@ jobs:
           path: |
             iPadn-iOS/out/*.ipa
             iPadn-iOS/build/build.log
+            iPadn-iOS/build/test.log
           if-no-files-found: warn
           compression-level: 0
           retention-days: 14
+
+  bench-unicorn:
+    # F3 decision data only; never blocks the IPA.
+    runs-on: macos-26
+    timeout-minutes: 60
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: iPadn-iOS
+        shell: bash
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Unicorn TCI -O3 vs -Os benchmark
+        run: |
+          set -o pipefail
+          sysctl -n machdep.cpu.brand_string || true
+          bash scripts/bench_unicorn_tci.sh 2>&1 | tee bench.log
+          grep -E '^(flags|text|archive|median|distinct)' bench.log
 
 # re-register 20261206T074244
