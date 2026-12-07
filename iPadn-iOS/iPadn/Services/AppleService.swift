@@ -51,13 +51,21 @@ final class AppleService: ObservableObject {
             try await performLogin(email: email, password: password, code: code, useCache: useCache)
         }
     }
+    /// Saving while the stored accounts could not be read would write the
+    /// empty in-memory list over them. Re-read first; refuse while unreadable.
+    private func requireReadableAccountStorage() throws {
+        guard accountStorageError != nil else { return }
+        do { accounts = try KeychainStore.load(); accountStorageError = nil }
+        catch {
+            accountStorageError = error.localizedDescription
+            throw ToolError.message(AppText.text("本机账号记录无法读取，原记录已保留。请在设置中导出诊断信息。"))
+        }
+    }
     private func performLogin(email: String, password: String, code: String, useCache: Bool) async throws {
-        if accountStorageError != nil {
-            do { accounts = try KeychainStore.load(); accountStorageError = nil }
-            catch {
-                loginDiagnostic = "stage=account-storage; " + AppleAuthentication.errorCode(error)
-                throw ToolError.message(AppText.text("本机账号记录无法读取，原记录已保留。请在设置中导出诊断信息。"))
-            }
+        do { try requireReadableAccountStorage() }
+        catch {
+            loginDiagnostic = "stage=account-storage; " + AppleAuthentication.errorCode(error)
+            throw error
         }
         guard !loginInProgress else { throw ToolError.message(AppText.text("另一个账号正在登录，请稍后重试")) }
         loginInProgress = true
@@ -235,6 +243,7 @@ final class AppleService: ObservableObject {
         signer.clearCache()
     }
     func remove(_ id: String) throws {
+        try requireReadableAccountStorage()
         let updated = accounts.filter { $0.id != id }
         try KeychainStore.save(updated)
         accounts = updated
@@ -268,6 +277,7 @@ final class AppleService: ObservableObject {
         policy: AccountBackupConflictPolicy = .skipExisting,
         restoreDeviceIdentity: Bool = false
     ) throws -> AccountBackupImportOutcome {
+        try requireReadableAccountStorage()
         let hadValidLocalSession = accounts.contains(where: \.hasValidSession)
         let merged = AccountBackupService.merge(entries: entries, into: accounts, policy: policy)
         if !merged.addedIDs.isEmpty || !merged.updatedIDs.isEmpty || merged.mergedAccounts.count != accounts.count {
@@ -875,7 +885,7 @@ final class AppleService: ObservableObject {
         updated[index].storeFront = storeFront
         updated[index].fullStoreFront = fullStoreFront
         accounts = updated
-        try? KeychainStore.save(updated)
+        if accountStorageError == nil { try? KeychainStore.save(updated) }
         return updated[index]
     }
 
@@ -1620,7 +1630,7 @@ final class AppleService: ObservableObject {
     /// Writes the session cookies kept in memory to the saved accounts.
     /// Best effort: requests already succeeded with them.
     func saveLiveCookies() {
-        guard !liveCookies.isEmpty else { return }
+        guard !liveCookies.isEmpty, accountStorageError == nil else { return }
         var updated = accounts
         for index in updated.indices { if let cookie = liveCookies[updated[index].id] { updated[index].cookie = cookie } }
         cookiesSavedAt = Date()

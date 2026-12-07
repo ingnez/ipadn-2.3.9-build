@@ -65,15 +65,11 @@ jobs:
           set -o pipefail
           bash scripts/build_unsigned_ipa.sh 2>&1 | tee build/build.log
           python3 scripts/verify_ipa.py build/iPadn-unsigned.ipa
-          python3 scripts/make_lite_ipa.py build/iPadn-unsigned.ipa build/iPadn-lite-unsigned.ipa
           mkdir -p out
           cp build/iPadn-unsigned.ipa "out/iPadn-2.3.9-$(date +%Y%m%d)-unsigned.ipa"
-          cp build/iPadn-lite-unsigned.ipa "out/iPadn-2.3.9-$(date +%Y%m%d)-lite-unsigned.ipa"
           shasum -a 256 out/*.ipa
 
-      - name: Unit tests (round 2 + round 3 suites)
-        # Blocking: a failed or unbuildable test now fails the run. The IPA
-        # was already built above and the upload step runs regardless.
+      - name: Build for testing
         run: |
           set -o pipefail
           set +e
@@ -83,56 +79,17 @@ jobs:
           status=$?
           grep -E "error:" build/testbuild.log | head -40
           tail -5 build/testbuild.log
-          set -e
-          [ "$status" -eq 0 ] || exit "$status"
-          RUNTIME=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]*' | tail -1)
-          TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]' | tail -1)
-          UDID=$(xcrun simctl create iPadnUnitTests "$TYPE" "$RUNTIME")
-          echo "simulator $UDID ($TYPE, $RUNTIME)"
-          set +e
-          xcodebuild test-without-building -project iPadn.xcodeproj -scheme iPadn \
-            -destination "id=$UDID" -derivedDataPath build/DerivedDataTests \
-            -only-testing:iPadnTests/DownloadRetryPolicyTests \
-            -only-testing:iPadnTests/LogThrottleTests \
-            -only-testing:iPadnTests/LocalizationRound3Tests \
-            -only-testing:iPadnTests/DownloadNetworkStubTests \
-            -only-testing:iPadnTests/LogRedactionTests \
-            -only-testing:iPadnTests/LegacyBackupImportTests \
-            -only-testing:iPadnTests/AccountBackupTests \
-            -only-testing:iPadnTests/DownloadConcurrencyTests \
-            -only-testing:iPadnTests/PackageFinishEquivalenceTests \
-            -only-testing:iPadnTests/LiveActivityPauseTests > build/test.log 2>&1
-          status=$?
-          set -e
-          grep -E "Test Case .*(passed|failed|skipped)|error: -\[|XCTAssert|Executed [0-9]+ test|TEST (EXECUTE )?(SUCCEEDED|FAILED)|\*\* TEST" build/test.log | head -400
-          tail -30 build/test.log
-          xcrun simctl delete "$UDID" || true
           exit "$status"
 
-      - name: UI tests (A1 store flows, blocking)
+      - name: Unit tests (all of iPadnTests, blocking)
+        run: bash scripts/ci_run_tests.sh unit
+
+      - name: UI tests (all of iPadnUITests, blocking)
         if: success() || failure()
-        run: |
-          set -o pipefail
-          [ -d build/DerivedDataTests ] || { echo "no test build"; exit 1; }
-          RUNTIME=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]*' | tail -1)
-          TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]-Pro' | tail -1)
-          [ -n "$TYPE" ] || TYPE=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[0-9]' | tail -1)
-          UDID=$(xcrun simctl create iPadnUITests "$TYPE" "$RUNTIME")
-          echo "simulator $UDID ($TYPE, $RUNTIME)"
-          set +e
-          xcodebuild test-without-building -project iPadn.xcodeproj -scheme iPadn \
-            -destination "id=$UDID" -derivedDataPath build/DerivedDataTests \
-            -resultBundlePath build/ui.xcresult \
-            -only-testing:iPadnUITests/InteractionTests/testStoreFlowSearchFieldTypesAndClears \
-            -only-testing:iPadnUITests/InteractionTests/testStoreFlowUnfollowFromDetailUpdatesTheFollowedList \
-            -only-testing:iPadnUITests/InteractionTests/testStoreFlowSettingsSwitchFlipsAndStays \
-            -only-testing:iPadnUITests/InteractionTests/testStoreFlowVersionPageListsVersions > build/uitest.log 2>&1
-          status=$?
-          set -e
-          grep -E "Test Case .*(passed|failed|skipped)|error: -\[|Executed [0-9]+ test|\*\* TEST" build/uitest.log | head -80
-          tail -15 build/uitest.log
-          xcrun simctl delete "$UDID" || true
-          exit "$status"
+        # The Lock Screen screenshot test needs a Live Activity on the
+        # simulator Lock Screen, which the runner has not shown so far; it
+        # runs in its own non-blocking step below.
+        run: bash scripts/ci_run_tests.sh ui -skip-testing:iPadnUITests/InteractionTests/testLiveActivityLockScreenShowsPauseButtons
 
       - name: Live Activity Lock Screen screenshot (non-blocking)
         if: success() || failure()
@@ -166,8 +123,10 @@ jobs:
           path: |
             iPadn-iOS/out/*.ipa
             iPadn-iOS/build/build.log
-            iPadn-iOS/build/test.log
-            iPadn-iOS/build/uitest.log
+            iPadn-iOS/build/testbuild.log
+            iPadn-iOS/build/unit-test.log
+            iPadn-iOS/build/ui-test.log
+            iPadn-iOS/build/*-failures.txt
             iPadn-iOS/build/la-shots/
           if-no-files-found: warn
           compression-level: 0
