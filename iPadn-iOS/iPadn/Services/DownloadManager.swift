@@ -442,6 +442,18 @@ final class DownloadManager: NSObject, ObservableObject {
         restoring = false
     }
     func startQueuedForTesting() { schedule() }
+    /// Adds jobs to the live list (Live Activity intent tests). False when the
+    /// list is not loaded or not writable, so the caller can skip.
+    @discardableResult
+    func insertForTesting(_ new: [DownloadJob]) -> Bool {
+        guard isLoaded, storageError == nil else { return false }
+        jobs.append(contentsOf: new)
+        return true
+    }
+    func removeForTesting(_ ids: [UUID]) {
+        jobs.removeAll { ids.contains($0.id) }
+        persist()
+    }
     func retryCountForTesting(_ id: UUID) -> Int { retryAttempts[id] ?? 0 }
     /// Isolated UI-test fixture: exercise the real row's processing/completed
     /// transitions without a URLSession, file writes, notifications or install.

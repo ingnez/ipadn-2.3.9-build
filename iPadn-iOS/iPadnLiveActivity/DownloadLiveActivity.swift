@@ -177,16 +177,29 @@ struct DownloadLiveActivity: Widget {
                     if let others = state.others { Text(others) }
                 }
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                // iOS 17 can act from the Lock Screen: pause the queue without
-                // opening the app. On iOS 16 the card keeps only the tap-through.
-                if #available(iOS 17.0, *), !state.ended, !state.paused {
-                    Button(intent: PauseDownloadsLiveActivityIntent()) {
-                        Label("暂停", systemImage: "pause.fill")
-                            .font(.caption.weight(.semibold))
+                // iOS 17 can act from the Lock Screen without opening the app:
+                // pause the task the card shows, or all of them when there are
+                // several. Only while something is downloading or waiting; on
+                // iOS 16 the card keeps only the tap-through.
+                if #available(iOS 17.0, *), state.pausable, !state.ended, !state.paused {
+                    HStack(spacing: 8) {
+                        if let key = state.leadKey {
+                            Button(intent: PauseDownloadLiveActivityIntent(key: key)) {
+                                Label(state.count > 1 ? "暂停此项" : "暂停", systemImage: "pause.fill")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .accessibilityIdentifier("live-activity.pause-one")
+                        }
+                        if state.leadKey == nil || state.count > 1 {
+                            Button(intent: PauseDownloadsLiveActivityIntent()) {
+                                Label(state.leadKey == nil ? "暂停" : "全部暂停", systemImage: "pause.circle")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .accessibilityIdentifier("live-activity.pause")
+                        }
                     }
                     .buttonStyle(.bordered)
                     .tint(state.tint)
-                    .accessibilityIdentifier("live-activity.pause")
                 }
             }
             .padding(16)

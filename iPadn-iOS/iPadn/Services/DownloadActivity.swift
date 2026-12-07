@@ -348,7 +348,8 @@ final class DownloadActivity {
         let end = phase == 0 && speed > 1024 && left > 0 ? now.addingTimeInterval(left / speed) : nil
         let speedBytes = phase == 0 && speed > 0 ? Int64(min(speed.rounded(), Double(Int64.max / 2))) : 0
         return .init(phase: phase, name: lead.name, count: active.count,
-                     written: written, expected: expected, updated: now, estimatedEnd: end, speed: speedBytes)
+                     written: written, expected: expected, updated: now, estimatedEnd: end, speed: speedBytes,
+                     leadKey: lead.key, pausable: phase == 0 || phase == 3)
     }
 
     @available(iOS 16.1, *)
@@ -362,7 +363,8 @@ final class DownloadActivity {
             expected += item.expected
         }
         return .init(phase: 7, name: paused.first?.name ?? "", count: paused.count,
-                     written: written, expected: expected, updated: now, estimatedEnd: nil, speed: 0)
+                     written: written, expected: expected, updated: now, estimatedEnd: nil, speed: 0,
+                     leadKey: paused.first?.key, pausable: false)
     }
 
     @available(iOS 16.1, *)

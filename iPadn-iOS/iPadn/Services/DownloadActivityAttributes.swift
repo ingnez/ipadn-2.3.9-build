@@ -1,8 +1,9 @@
 import ActivityKit
 import Foundation
 
-/// The app's copy of the download Live Activity type. The extension in
-/// iPadnLiveActivity has one with the same name and fields; keep them equal.
+/// The download Live Activity type. This one file is compiled into both the
+/// app and the iPadnLiveActivity extension (scripts/generate_project.py,
+/// SHARED_ACTIVITY_ATTRIBUTES), so the two sides can never drift apart.
 @available(iOS 16.1, *)
 struct DownloadActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
@@ -23,9 +24,17 @@ struct DownloadActivityAttributes: ActivityAttributes {
         var estimatedEnd: Date?
         /// Aggregate download speed in bytes per second (0 when not actively downloading).
         var speed: Int64
+        /// The task the card names (`job:<uuid>` or `tf:<app id>`), so the
+        /// Lock Screen can pause exactly that one. Nil when nothing is shown.
+        var leadKey: String?
+        /// Whether a pause button does anything right now: only while the
+        /// shown group is downloading (0) or waiting (3). Preparing,
+        /// installing and finished states have nothing to pause.
+        var pausable: Bool
 
         init(phase: Int, name: String, count: Int, written: Int64, expected: Int64,
-             updated: Date, estimatedEnd: Date?, speed: Int64 = 0) {
+             updated: Date, estimatedEnd: Date?, speed: Int64 = 0,
+             leadKey: String? = nil, pausable: Bool? = nil) {
             self.phase = phase
             self.name = name
             self.count = count
@@ -34,10 +43,12 @@ struct DownloadActivityAttributes: ActivityAttributes {
             self.updated = updated
             self.estimatedEnd = estimatedEnd
             self.speed = speed
+            self.leadKey = leadKey
+            self.pausable = pausable ?? (phase == 0 || phase == 3)
         }
 
         private enum CodingKeys: String, CodingKey {
-            case phase, name, count, written, expected, updated, estimatedEnd, speed
+            case phase, name, count, written, expected, updated, estimatedEnd, speed, leadKey, pausable
         }
 
         init(from decoder: Decoder) throws {
@@ -50,6 +61,8 @@ struct DownloadActivityAttributes: ActivityAttributes {
             updated = try values.decode(Date.self, forKey: .updated)
             estimatedEnd = try values.decodeIfPresent(Date.self, forKey: .estimatedEnd)
             speed = try values.decodeIfPresent(Int64.self, forKey: .speed) ?? 0
+            leadKey = try values.decodeIfPresent(String.self, forKey: .leadKey)
+            pausable = try values.decodeIfPresent(Bool.self, forKey: .pausable) ?? (phase == 0 || phase == 3)
         }
     }
 }
