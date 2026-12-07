@@ -172,8 +172,27 @@ enum PackageService {
         return result
     }
 
-    static func finish(staging: URL, id: UUID, asset: DownloadAsset?) throws -> (String, StoreApp) {
+    /// How an authorization entry (iTunesMetadata.plist, .sinf) that is
+    /// already in the package gets replaced. Evaluation B4.
+    enum EntryReplaceStrategy {
+        /// Shipping behaviour: remove the old entry (ZIPFoundation rewrites the
+        /// whole archive to do that) and append the new one at the end.
+        case removeThenAppend
+        /// Candidate: leave a byte-identical entry where it is. Measured by
+        /// PackageFinishEquivalenceTests; NOT used, because it changes entry
+        /// order and timestamps whenever it applies.
+        case keepIdentical
+    }
+
+    static func finish(staging: URL, id: UUID, asset: DownloadAsset?,
+                       strategy: EntryReplaceStrategy = .removeThenAppend) throws -> (String, StoreApp) {
         AppLog.info("package finish start job=\(id.uuidString.prefix(8))")
+        let started = Date()
+        var written = 0, existing = 0
+        func replace(_ path: String, data: Data, archive: Archive) throws {
+            written += 1
+            if try Self.replace(path, data: data, archive: archive, strategy: strategy) { existing += 1 }
+        }
         let working = LocalResources.support.appendingPathComponent("\(id.uuidString).working.ipa")
         let workingName = working.lastPathComponent
         DownloadManager.activeTempFiles.withLock { _ = $0.insert(workingName) }
@@ -281,6 +300,9 @@ enum PackageService {
         // A retry or identifier collision must not delete an existing user package.
         try? FileManager.default.createDirectory(at: LocalResources.packages, withIntermediateDirectories: true)
         try FileManager.default.moveItem(at: working, to: destination)
+        // B4 data: how often an entry was already there (each one costs a full
+        // archive rewrite). Counts and time only, no paths or account data.
+        AppLog.info("package finish job=\(id.uuidString.prefix(8)) entries=\(written) existing=\(existing) ms=\(Int(Date().timeIntervalSince(started) * 1000))")
         return (filename, app)
     }
 
@@ -349,9 +371,19 @@ enum PackageService {
         }
     }
 
-    private static func replace(_ path: String, data: Data, archive: Archive) throws {
+    /// Returns true when the archive already had an entry at `path`.
+    @discardableResult
+    private static func replace(_ path: String, data: Data, archive: Archive,
+                                strategy: EntryReplaceStrategy = .removeThenAppend) throws -> Bool {
         guard isSafeArchivePath(path) else { throw ToolError.message(AppText.text("安装包已损坏")) }
-        if let entry = archive[path] { try archive.remove(entry) }
+        let existed = archive[path] != nil
+        if let entry = archive[path] {
+            if strategy == .keepIdentical, entry.uncompressedSize == UInt64(data.count),
+               entry.checksum == data.crc32(checksum: 0) {
+                return true
+            }
+            try archive.remove(entry)
+        }
         // Use the file API rather than depending on a version-specific Provider integer type.
         let scratch = LocalResources.support.appendingPathComponent("entry-\(UUID().uuidString)", isDirectory: true)
         let file = scratch.appendingPathComponent(path)
@@ -359,6 +391,7 @@ enum PackageService {
         defer { try? FileManager.default.removeItem(at: scratch) }
         try data.write(to: file, options: .atomic)
         try archive.addEntry(with: path, relativeTo: scratch, compressionMethod: .deflate)
+        return existed
     }
 
     static func isSafeArchivePath(_ path: String) -> Bool {
