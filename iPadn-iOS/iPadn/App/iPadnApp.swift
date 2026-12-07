@@ -17,8 +17,14 @@ enum AppContainer {
                         DownloadJob(app: apps[3], status: .failed, error: AppText.text("网络连接暂时不可用，请检查网络后重试。"))]
             if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--stress-records=") }),
                let count = Int(argument.dropFirst("--stress-records=".count)), [100, 500, 1000].contains(count) {
+                // The list shows the newest task first. Date each record one
+                // second older than the previous, so stress-0 is the first row
+                // on every run instead of depending on when the loop ran.
+                let newest = Date()
                 jobs = (0..<count).map { index in
-                    DownloadJob(app: StoreApp(id: "stress-\(index)", name: "测试安装包 \(index)", bundleID: "example.stress.\(index)", version: "1.0"), status: .paused)
+                    var job = DownloadJob(app: StoreApp(id: "stress-\(index)", name: "测试安装包 \(index)", bundleID: "example.stress.\(index)", version: "1.0"), status: .paused)
+                    job.createdAt = newest.addingTimeInterval(-Double(index))
+                    return job
                 }
             }
             if ProcessInfo.processInfo.arguments.contains("--updates") {

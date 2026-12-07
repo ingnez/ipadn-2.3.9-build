@@ -1454,7 +1454,9 @@ final class CoreTests: XCTestCase {
     }
 
     func testConcurrentLoopbackStartupSharesOneListener() async throws {
-        let server = LoopbackServer()
+        // runtime/ is only served by the SAP signer's server (enableSAPRuntime);
+        // a default server answers 404 there by design, see the test below.
+        let server = LoopbackServer(enableSAPRuntime: true)
         async let first: Void = server.start()
         async let second: Void = server.start()
         _ = try await (first, second)
@@ -1464,6 +1466,14 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(data.isEmpty)
         try await server.start()
         XCTAssertEqual(server.baseURL, base)
+    }
+
+    func testDefaultLoopbackServerDoesNotExposeTheSAPRuntime() async throws {
+        let server = LoopbackServer()
+        try await server.start()
+        let base = try XCTUnwrap(server.baseURL)
+        let (_, response) = try await URLSession.shared.data(from: base.appendingPathComponent("runtime/index.html"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 404, "Only the signer's server may serve runtime files")
     }
 
     func testArchivedAppNameSearchDoesNotNeedAnAccountOrLiveStoreResult() {

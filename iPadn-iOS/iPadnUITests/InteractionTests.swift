@@ -199,9 +199,15 @@ final class InteractionTests: XCTestCase {
         let field = app.textFields["内部版本 ID"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
-        field.press(forDuration: 0.8)
+        // The system edit menu doesn't always open on the first press while the
+        // keyboard is still animating in; press again, as a user would.
         let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "粘贴")).firstMatch
-        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        for _ in 0..<3 {
+            field.press(forDuration: 0.8)
+            if paste.waitForExistence(timeout: 3) { break }
+            field.tap()
+        }
+        XCTAssertTrue(paste.exists)
         paste.tap()
         XCTAssertEqual(field.value as? String, "123456788", "Copy the selected old version, not the latest one")
     }
@@ -230,9 +236,12 @@ final class InteractionTests: XCTestCase {
         app.launchArguments = Self.languageArguments + ["--visual-preview", "--downloads"]
         app.launch()
         let size = app.descendants(matching: .any)["download.size.preview-1"].firstMatch
-        let icon = app.descendants(matching: .any)["download.platform.IPA"].firstMatch
+        let icons = app.descendants(matching: .any).matching(identifier: "download.platform.IPA")
         XCTAssertTrue(size.waitForExistence(timeout: 10))
-        XCTAssertTrue(icon.waitForExistence(timeout: 10))
+        XCTAssertTrue(icons.firstMatch.waitForExistence(timeout: 10))
+        // Every row has an IPA glyph; compare against the one in preview-1's
+        // own row (the nearest), not whichever row the list puts first.
+        let icon = icons.allElementsBoundByIndex.min { abs($0.frame.midY - size.frame.midY) < abs($1.frame.midY - size.frame.midY) } ?? icons.firstMatch
         // The platform glyph leads the version and size line.
         XCTAssertLessThan(icon.frame.maxX, size.frame.minX)
         XCTAssertEqual(icon.frame.midY, size.frame.midY, accuracy: 12)
@@ -445,24 +454,25 @@ final class InteractionTests: XCTestCase {
         XCTAssertTrue(undo.waitForExistence(timeout: 5))
         undo.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["confirmation.confirm"].exists)
+        XCTAssertFalse(app.alerts.firstMatch.exists, "Swipe delete must not ask for confirmation")
         row.press(forDuration: 0.7)
         let longDelete = app.buttons["删除任务及文件"].firstMatch
         XCTAssertTrue(longDelete.waitForExistence(timeout: 5))
         longDelete.tap()
-        let cancel = app.buttons["confirmation.cancel"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
-        let confirm = app.buttons["confirmation.confirm"]
-        XCTAssertGreaterThan(confirm.frame.minY, app.frame.height * 0.5)
-        XCTAssertGreaterThanOrEqual(confirm.frame.height, 44)
-        XCTAssertGreaterThanOrEqual(cancel.frame.height, 44)
-        XCTAssertLessThanOrEqual(app.staticTexts["confirmation.message"].frame.maxY, confirm.frame.minY)
+        // Deleting from the menu asks first, in the system alert (actionConfirmation).
+        let alert = deleteConfirmation(in: app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        let cancel = alert.buttons["取消"], confirm = alert.buttons["删除任务与文件"]
+        XCTAssertTrue(cancel.isHittable)
+        XCTAssertTrue(confirm.isHittable)
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已下载的安装包也会一并删除")).firstMatch.exists)
         attach("12-delete-confirmation", app: app)
         cancel.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertFalse(alert.exists, "Cancel must close the confirmation")
         row.press(forDuration: 0.7); longDelete.tap()
         XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
-        let notice = app.staticTexts["已删除 1 项任务与文件"]
+        let notice = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "已删除 1 项任务与文件")).firstMatch
         XCTAssertTrue(notice.waitForExistence(timeout: 5))
         XCTAssertLessThan(notice.frame.midY, app.frame.midY, "操作提示应该位于上方，不遮挡底部操作")
         attach("14-task-toast", app: app)
@@ -608,8 +618,11 @@ final class InteractionTests: XCTestCase {
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         attach("13-account-swipe", app: app)
         remove.tap()
-        XCTAssertTrue(app.buttons["confirmation.cancel"].waitForExistence(timeout: 5))
-        app.buttons["confirmation.cancel"].tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.buttons["移除账号"].exists)
+        alert.buttons["取消"].tap()
+        XCTAssertFalse(alert.exists)
         XCTAssertTrue(account.waitForExistence(timeout: 5))
         app.buttons["accounts.settings"].tap()
         openSettingsPage("sources", in: app)
@@ -667,7 +680,7 @@ final class InteractionTests: XCTestCase {
         XCTAssertTrue(undo.waitForExistence(timeout: 5))
         undo.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["confirmation.confirm"].exists)
+        XCTAssertFalse(app.alerts.firstMatch.exists, "A full swipe deletes without confirmation")
         // Existence alone misses a stale transparent window overlay: prove a
         // real toolbar tap still reaches the restored list after Undo.
         app.buttons["downloads.edit"].tap()
@@ -701,19 +714,20 @@ final class InteractionTests: XCTestCase {
         let task = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "download.select.")).firstMatch
         XCTAssertTrue(task.waitForExistence(timeout: 5)); task.tap()
         app.buttons["downloads.delete-selected"].tap()
-        let popup = app.scrollViews["confirmation.scroll"]
-        XCTAssertTrue(popup.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(popup.frame.minX, 0)
-        XCTAssertLessThanOrEqual(popup.frame.maxX, app.frame.maxX)
-        XCTAssertEqual(app.staticTexts["confirmation.message"].label, "已下载的安装包也会一并删除。")
-        let confirm = app.buttons["confirmation.confirm"], cancel = app.buttons["confirmation.cancel"]
-        for _ in 0..<4 where !cancel.isHittable { popup.swipeUp() }
-        XCTAssertTrue(confirm.isHittable)
+        // The confirmation is the system alert; at the largest text size it
+        // must stay on screen with its message and both buttons reachable.
+        let alert = deleteConfirmation(in: app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(alert.frame.minX, 0)
+        XCTAssertLessThanOrEqual(alert.frame.maxX, app.frame.maxX)
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已下载的安装包也会一并删除")).firstMatch.exists)
+        let confirm = alert.buttons["删除任务与文件"], cancel = alert.buttons["取消"]
+        for _ in 0..<4 where !cancel.isHittable { alert.swipeUp() }
         XCTAssertTrue(cancel.isHittable)
-        XCTAssertGreaterThanOrEqual(confirm.frame.height, 44)
-        XCTAssertGreaterThanOrEqual(cancel.frame.height, 44)
-        XCTAssertLessThanOrEqual(confirm.frame.maxY, cancel.frame.minY)
+        for _ in 0..<4 where !confirm.isHittable { alert.swipeDown() }
+        XCTAssertTrue(confirm.isHittable)
         attach("24-accessible-confirmation", app: app)
+        for _ in 0..<4 where !cancel.isHittable { alert.swipeUp() }
         cancel.tap()
         XCTAssertTrue(app.staticTexts["已选 1 项"].waitForExistence(timeout: 5), "Cancel must preserve the selected task")
     }
@@ -1146,6 +1160,11 @@ final class InteractionTests: XCTestCase {
         again.name = "e2-lock-screen-after-wait"; again.lifetime = .keepAlways; add(again)
         XCTAssertTrue(found, "pause-this button on the Lock Screen")
         XCTAssertTrue(all.exists, "pause-all button on the Lock Screen")
+    }
+
+    /// Destructive confirmations are the system alert from actionConfirmation.
+    private func deleteConfirmation(in app: XCUIApplication) -> XCUIElement {
+        app.alerts.firstMatch
     }
 
     private func revealActions(on element: XCUIElement) {
