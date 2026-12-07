@@ -49,3 +49,18 @@ enum DownloadRetryPolicy {
         return available >= requiredBytes(expected: expected)
     }
 }
+
+/// Where the download pre-flight reads free space from. Injectable so the
+/// space check can be tested without filling a real volume.
+protocol VolumeCapacityReading {
+    /// Bytes available for important usage, or nil when it cannot be measured.
+    func availableBytes() -> Int64?
+}
+
+/// The volume holding Application Support, where downloads are staged.
+struct SupportVolumeCapacity: VolumeCapacityReading {
+    func availableBytes() -> Int64? {
+        (try? LocalResources.support.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage
+    }
+}

@@ -365,8 +365,14 @@ final class DownloadManager: NSObject, ObservableObject {
         config.timeoutIntervalForResource = 24 * 3600
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }()
+    /// Free-space reader for the pre-flight; tests inject a fixed value.
+    private var capacity: VolumeCapacityReading = SupportVolumeCapacity()
+    /// Unit tests route the foreground session through URLProtocol stubs.
+    private var foregroundConfiguration: URLSessionConfiguration?
+    /// Multiplies the 2 s / 6 s retry backoff; tests shrink it.
+    private var retryDelayScale: Double = 1
     private lazy var foregroundSession: URLSession = {
-        let config = URLSessionConfiguration.default
+        let config = foregroundConfiguration ?? URLSessionConfiguration.default
         // Weak signal: wait for connectivity instead of failing the job outright.
         config.waitsForConnectivity = true
         config.httpMaximumConnectionsPerHost = 3
@@ -419,6 +425,24 @@ final class DownloadManager: NSObject, ObservableObject {
         tasks = activeTasks
         restoring = activeTasks.isEmpty
     }
+    /// Unit-test harness for the transfer path: no saved list, no background
+    /// session, no network monitor. Transfers run in a foreground session built
+    /// from `configuration` (URLProtocol stubs) and the pre-flight reads
+    /// `capacity`, so the real start / retry / fail code runs end to end.
+    init(testJobs: [DownloadJob], configuration: URLSessionConfiguration, capacity: VolumeCapacityReading,
+         retryDelayScale: Double = 0.01, saveJobs: @escaping ([DownloadJob]) throws -> Void = { _ in }) {
+        super.init()
+        jobs = testJobs
+        self.saveJobs = saveJobs
+        foregroundConfiguration = configuration
+        self.capacity = capacity
+        self.retryDelayScale = retryDelayScale
+        compatibleDownloadMode = true
+        isLoaded = true
+        restoring = false
+    }
+    func startQueuedForTesting() { schedule() }
+    func retryCountForTesting(_ id: UUID) -> Int { retryAttempts[id] ?? 0 }
     /// Isolated UI-test fixture: exercise the real row's processing/completed
     /// transitions without a URLSession, file writes, notifications or install.
     func completePreviewDownload(_ id: UUID) {
@@ -534,8 +558,7 @@ final class DownloadManager: NSObject, ObservableObject {
     /// Refuses a multi-GB download on a nearly full volume before it starts.
     private func hasRoomForDownload(expected: Int64, id: UUID) -> Bool {
         guard expected > 0 else { return true }
-        let available = (try? LocalResources.support.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
-            .volumeAvailableCapacityForImportantUsage
+        let available = capacity.availableBytes()
         // Unknown capacity is treated as room: never block on a failed measurement.
         guard !DownloadRetryPolicy.hasRoom(expected: expected, available: available) else { return true }
         let required = DownloadRetryPolicy.requiredBytes(expected: expected)
@@ -2075,6 +2098,12 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 self.updateBackgroundTask()
                 guard self.accepts(downloadTask, id: id) else { return }
                 if unreadable, self.fallBackToForeground(id) { return }
+                // Download tasks deliver an HTTP error page as a finished download,
+                // so a 403/410/416 lands here, not in didCompleteWithError: the
+                // saved resume blob for the rejected link must go here as well.
+                if DownloadRetryPolicy.clearsResumeData(status: (downloadTask.response as? HTTPURLResponse)?.statusCode) {
+                    try? FileManager.default.removeItem(at: LocalResources.resumeURL(id))
+                }
                 self.fail(id, error: error)
             }
         }
@@ -2137,7 +2166,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
                     self.jobs[index].status = .queued
                     self.persist()
                     let attempt = self.retryAttempts[id] ?? 1
-                    let delay = UInt64(DownloadRetryPolicy.retryDelay(attempt: attempt)) * 1_000_000_000
+                    let delay = UInt64(DownloadRetryPolicy.retryDelay(attempt: attempt) * self.retryDelayScale * 1_000_000_000)
                     Task { @MainActor in
                         try? await Task.sleep(nanoseconds: delay)
                         self.schedule()
