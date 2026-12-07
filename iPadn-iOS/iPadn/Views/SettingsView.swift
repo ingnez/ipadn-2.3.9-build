@@ -391,7 +391,7 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("settings.import-backup")
             } header: { Text("备份") } footer: {
-                Text("导出或恢复应用设置、版本来源、关注与应用记录、最近搜索，以及全部 Apple 账号资料、Cookie、登录令牌、密码与设备凭证。导出时可设置密码加密或直接明文导出，不包含已下载的安装包。")
+                Text("导出或恢复应用设置、版本来源、关注与应用记录、最近搜索，以及全部 Apple 账号资料、Cookie、登录令牌、密码与设备凭证。包含账号凭据时必须设置密码加密；只导出设置与关注记录时可以明文导出。不包含已下载的安装包。")
             }
             Section("签名与诊断") {
                 if let profile = SigningCapability.profile {
