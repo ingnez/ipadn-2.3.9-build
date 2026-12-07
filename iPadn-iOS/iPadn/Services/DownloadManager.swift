@@ -354,6 +354,8 @@ final class DownloadManager: NSObject, ObservableObject {
     private var transferMetrics: [UUID: TransferMetrics] = [:]
     /// Transient-network retries per job (-1001 / -1005 only), capped at 2.
     private var retryAttempts: [UUID: Int] = [:]
+    /// Earliest time a job requeued for a retry may start again (its backoff).
+    private var retryNotBefore: [UUID: Date] = [:]
     private var progressPublishedAt: [UUID: TimeInterval] = [:]
     private var saveJobs: ([DownloadJob]) throws -> Void = { try LocalResources.save($0, filename: LocalResources.jobsFilename) }
     private lazy var session: URLSession = {
@@ -568,12 +570,12 @@ final class DownloadManager: NSObject, ObservableObject {
     /// On cellular with Wi-Fi only on, running downloads go back to the queue
     /// (keeping their progress) and continue once Wi-Fi is back.
     /// Refuses a multi-GB download on a nearly full volume before it starts.
-    private func hasRoomForDownload(expected: Int64, id: UUID) -> Bool {
+    private func hasRoomForDownload(expected: Int64, downloaded: Int64, id: UUID) -> Bool {
         guard expected > 0 else { return true }
         let available = capacity.availableBytes()
         // Unknown capacity is treated as room: never block on a failed measurement.
-        guard !DownloadRetryPolicy.hasRoom(expected: expected, available: available) else { return true }
-        let required = DownloadRetryPolicy.requiredBytes(expected: expected)
+        guard !DownloadRetryPolicy.hasRoom(expected: expected, downloaded: downloaded, available: available) else { return true }
+        let required = DownloadRetryPolicy.requiredBytes(expected: expected, downloaded: downloaded)
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         let message = AppText.text("存储空间不足：还需约 ")
@@ -910,13 +912,16 @@ final class DownloadManager: NSObject, ObservableObject {
         guard !restoring, storageError == nil, removingIDs.isEmpty, !waitingForWiFi else { return }
         let running = jobs.filter { $0.status == .running || $0.status == .pausing }.count
         let count = max(0, maxConcurrent - running)
-        for job in jobs.filter({ $0.status == .queued }).prefix(count) { start(job.id) }
+        // A job waiting out its retry backoff stays queued but is not started
+        // early by whatever else calls schedule() in the meantime.
+        let now = Date()
+        let due = jobs.filter { $0.status == .queued && (retryNotBefore[$0.id].map { $0 <= now } ?? true) }
+        for job in due.prefix(count) { start(job.id) }
     }
     private func start(_ id: UUID) {
         guard tasks[id] == nil, let index = jobs.firstIndex(where: { $0.id == id }), let url = jobs[index].sourceURL else { return }
         LocalResources.ensureDirectoriesExist()
         let active = activeSession(for: id)
-        if !hasRoomForDownload(expected: jobs[index].expected, id: id) { return }
         let usingBackground = (active === session)
         let task: URLSessionDownloadTask
         let rawResume = try? Data(contentsOf: LocalResources.resumeURL(id))
@@ -931,6 +936,10 @@ final class DownloadManager: NSObject, ObservableObject {
             }
             return true
         }()
+        // Bytes already on disk only count when the transfer really resumes.
+        let resumedBytes = resumeCompatible ? jobs[index].downloaded : 0
+        if !hasRoomForDownload(expected: jobs[index].expected, downloaded: resumedBytes, id: id) { return }
+        retryNotBefore.removeValue(forKey: id)
         if resumeCompatible, let resume = rawResume {
             task = active.downloadTask(withResumeData: resume)
         } else {
@@ -977,6 +986,10 @@ final class DownloadManager: NSObject, ObservableObject {
     }
     func resume(_ id: UUID) {
         guard let index = jobs.firstIndex(where: { $0.id == id }), [.paused, .failed].contains(jobs[index].status) else { return }
+        // A manual Continue is a fresh start: the job gets its transient-error
+        // retries back and does not wait out an old backoff.
+        retryAttempts.removeValue(forKey: id)
+        retryNotBefore.removeValue(forKey: id)
         if FileManager.default.fileExists(atPath: LocalResources.stagingURL(id).path) {
             jobs[index].status = .processing; jobs[index].error = nil; process(id)
         } else {
@@ -1538,6 +1551,7 @@ final class DownloadManager: NSObject, ObservableObject {
                 self.jobs[index].packageIconScanned = true
                 self.jobs[index].status = .completed
                 self.retryAttempts.removeValue(forKey: id)
+                self.retryNotBefore.removeValue(forKey: id)
                 self.jobs[index].downloaded = result.1.size; self.jobs[index].expected = result.1.size
                 self.jobs[index].error = nil
                 try? FileManager.default.removeItem(at: LocalResources.stagingURL(id))
@@ -2178,9 +2192,12 @@ extension DownloadManager: URLSessionDownloadDelegate {
                     self.jobs[index].status = .queued
                     self.persist()
                     let attempt = self.retryAttempts[id] ?? 1
-                    let delay = UInt64(DownloadRetryPolicy.retryDelay(attempt: attempt) * self.retryDelayScale * 1_000_000_000)
+                    let seconds = DownloadRetryPolicy.retryDelay(attempt: attempt) * self.retryDelayScale
+                    self.retryNotBefore[id] = Date().addingTimeInterval(seconds)
+                    let delay = UInt64(seconds * 1_000_000_000)
                     Task { @MainActor in
                         try? await Task.sleep(nanoseconds: delay)
+                        self.retryNotBefore.removeValue(forKey: id)
                         self.schedule()
                     }
                     return

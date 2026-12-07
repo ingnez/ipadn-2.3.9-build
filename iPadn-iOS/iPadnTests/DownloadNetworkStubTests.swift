@@ -123,8 +123,9 @@ final class DownloadNetworkStubTests: XCTestCase {
     }
 
     @MainActor
-    private func manager(_ jobs: [DownloadJob], capacity: Int64? = nil) -> DownloadManager {
-        DownloadManager(testJobs: jobs, configuration: configuration(), capacity: FixedCapacity(bytes: capacity))
+    private func manager(_ jobs: [DownloadJob], capacity: Int64? = nil, retryDelayScale: Double = 0.01) -> DownloadManager {
+        DownloadManager(testJobs: jobs, configuration: configuration(), capacity: FixedCapacity(bytes: capacity),
+                        retryDelayScale: retryDelayScale)
     }
 
     @MainActor
@@ -267,6 +268,60 @@ final class DownloadNetworkStubTests: XCTestCase {
             XCTAssertFalse(done.error?.contains("存储空间不足") == true, done.error ?? "")
             if let name = done.localFilename { packages.append(name) }
         }
+    }
+
+    /// 8.6: the 2 s backoff holds even when something else calls schedule()
+    /// (a new download, a resume, the network coming back) during it.
+    @MainActor
+    func testRetryBackoffIsNotSkippedByAnotherSchedule() async throws {
+        DownloadStubProtocol.script("backoff", [.transport(NSURLErrorTimedOut), .http(200, zipBody)])
+        let job = job("backoff")
+        let manager = manager([job], retryDelayScale: 1)
+        manager.startQueuedForTesting()
+        _ = try await waitFor(manager, job.id) { $0.status == .queued && manager.retryCountForTesting($0.id) == 1 }
+        let requeuedAt = Date()
+        manager.startQueuedForTesting()
+        XCTAssertEqual(manager.jobs.first { $0.id == job.id }?.status, .queued, "the retry must wait out its backoff")
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(DownloadStubProtocol.requests("backoff"), 1, "no second request inside the backoff")
+        let done = try await waitFor(manager, job.id) { $0.status == .completed || $0.status == .failed }
+        XCTAssertEqual(done.status, .completed, done.error ?? "")
+        XCTAssertEqual(DownloadStubProtocol.requests("backoff"), 2)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(requeuedAt), 1.5, "the retry came after the backoff")
+        if let name = done.localFilename { packages.append(name) }
+    }
+
+    /// 8.6: Continue after a failure gives the job its retries back, so the
+    /// next transient error is retried again instead of failing at once.
+    @MainActor
+    func testManualResumeGivesTheJobItsRetriesBack() async throws {
+        DownloadStubProtocol.script("again", [.transport(NSURLErrorTimedOut)])
+        let job = job("again")
+        let manager = manager([job])
+        manager.startQueuedForTesting()
+        _ = try await waitFor(manager, job.id) { $0.status == .failed }
+        XCTAssertEqual(manager.retryCountForTesting(job.id), DownloadRetryPolicy.maxAttempts)
+        DownloadStubProtocol.script("again", [.transport(NSURLErrorTimedOut), .http(200, zipBody)])
+        manager.resume(job.id)
+        let done = try await waitFor(manager, job.id) { $0.status == .completed || $0.status == .failed }
+        XCTAssertEqual(done.status, .completed, done.error ?? "")
+        XCTAssertEqual(DownloadStubProtocol.requests("again"), 2, "one timeout, one retry")
+        if let name = done.localFilename { packages.append(name) }
+    }
+
+    /// 8.5: progress only counts when there is a resume blob to continue
+    /// from; without one the transfer restarts and needs the full space.
+    @MainActor
+    func testSpacePreflightIgnoresProgressThatCannotResume() async throws {
+        DownloadStubProtocol.script("stale", [.http(200, zipBody)])
+        let expected: Int64 = 2 * 1024 * 1024 * 1024
+        var job = job("stale", expected: expected)
+        job.downloaded = expected - 1024 * 1024
+        let manager = manager([job], capacity: 1024 * 1024 * 1024)
+        manager.startQueuedForTesting()
+        let done = try await waitFor(manager, job.id) { $0.status == .failed }
+        XCTAssertEqual(DownloadStubProtocol.requests("stale"), 0)
+        XCTAssertTrue(done.error?.contains("存储空间不足") == true, done.error ?? "nil")
     }
 
     @MainActor

@@ -34,19 +34,22 @@ enum DownloadRetryPolicy {
         return [403, 410, 416].contains(status)
     }
 
-    /// Space the download needs: the package plus a quarter for the rebuilt
-    /// ZIP and the fixed headroom.
-    static func requiredBytes(expected: Int64) -> Int64 {
+    /// Space the download still needs: the bytes not yet on disk, plus a
+    /// quarter of the whole package for the rebuilt ZIP and the fixed
+    /// headroom. `downloaded` counts only when the transfer really resumes
+    /// (a usable resume blob); a restart from zero passes 0.
+    static func requiredBytes(expected: Int64, downloaded: Int64 = 0) -> Int64 {
         guard expected > 0 else { return 0 }
-        return expected + expected / 4 + extraHeadroom
+        let remaining = expected - min(max(downloaded, 0), expected)
+        return remaining + expected / 4 + extraHeadroom
     }
 
     /// Unknown capacity means "go ahead": a failed measurement must never
     /// block a download the system would otherwise allow.
-    static func hasRoom(expected: Int64, available: Int64?) -> Bool {
+    static func hasRoom(expected: Int64, downloaded: Int64 = 0, available: Int64?) -> Bool {
         guard expected > 0 else { return true }
         guard let available else { return true }
-        return available >= requiredBytes(expected: expected)
+        return available >= requiredBytes(expected: expected, downloaded: downloaded)
     }
 }
 
