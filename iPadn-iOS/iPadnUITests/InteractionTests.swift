@@ -1041,6 +1041,88 @@ final class InteractionTests: XCTestCase {
         app.terminate()
     }
 
+    // MARK: - A1 phase 3 regression flows (round 3)
+    // Search, library (follow), a settings switch and the version page all
+    // read ToolStore state that phase 3 moves into SearchState / LibraryState.
+    // These run before and after the split; a split that breaks any is reverted.
+
+    func testStoreFlowSearchFieldTypesAndClears() {
+        let app = Self.launchableApp()
+        app.launchArguments = Self.languageArguments + ["--visual-preview"]
+        app.launch()
+        let input = app.textFields["应用名称、App ID 或链接"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        for _ in 0..<3 {
+            input.tap()
+            if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: input)], timeout: 2) == .completed { break }
+        }
+        input.typeText("Clock")
+        XCTAssertEqual(input.value as? String, "Clock", "every keystroke reaches the field")
+        let clear = app.buttons["清空输入"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 3))
+        clear.tap()
+        let emptied = NSPredicate(format: "NOT (value CONTAINS 'Clock')")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: emptied, object: input)], timeout: 3), .completed)
+        XCTAssertFalse(clear.exists, "the clear control goes away with the text")
+        app.terminate()
+    }
+
+    func testStoreFlowUnfollowFromDetailUpdatesTheFollowedList() {
+        let app = Self.launchableApp()
+        app.launchArguments = Self.languageArguments + ["--visual-preview"]
+        app.launch()
+        let favorite = app.buttons["favorite.preview-app"]
+        XCTAssertTrue(favorite.waitForExistence(timeout: 10))
+        favorite.tap()
+        let unfollow = app.buttons["取消关注"].firstMatch
+        XCTAssertTrue(unfollow.waitForExistence(timeout: 10), "a followed app's detail offers unfollow")
+        unfollow.tap()
+        XCTAssertTrue(app.buttons["关注应用"].firstMatch.waitForExistence(timeout: 5), "the button flips in place")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let gone = NSPredicate(format: "exists == false")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: favorite)], timeout: 5), .completed,
+                       "the followed list on the search page reflects the change")
+        app.terminate()
+    }
+
+    func testStoreFlowSettingsSwitchFlipsAndStays() {
+        let app = Self.launchableApp()
+        app.launchArguments = Self.languageArguments + ["--visual-preview", "--accounts"]
+        app.launch()
+        let settings = app.buttons["accounts.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10)); settings.tap()
+        openSettingsPage("downloads", in: app)
+        let toggle = app.switches["settings.wifi-only"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        let before = toggle.value as? String
+        let control = toggle.switches.firstMatch.exists ? toggle.switches.firstMatch : toggle
+        control.tap()
+        let flipped = NSPredicate(format: "value != %@", before ?? "")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: flipped, object: toggle)], timeout: 3), .completed)
+        let after = toggle.value as? String
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        openSettingsPage("downloads", in: app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, after, "the setting survives leaving the page")
+        app.terminate()
+    }
+
+    func testStoreFlowVersionPageListsVersions() {
+        let app = Self.launchableApp()
+        app.launchArguments = Self.languageArguments + ["--visual-preview", "--detail"]
+        app.launch()
+        let newest = app.staticTexts["detail.version.size.123456789"]
+        let older = app.staticTexts["detail.version.size.123456788"]
+        for _ in 0..<4 {
+            if older.exists && older.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(newest.waitForExistence(timeout: 10))
+        XCTAssertTrue(older.waitForExistence(timeout: 5))
+        app.terminate()
+    }
+
     private func revealActions(on element: XCUIElement) {
         // A partial swipe deliberately tests the revealed button separately
         // from the full-swipe commit threshold.
