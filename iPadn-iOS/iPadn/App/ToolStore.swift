@@ -102,6 +102,9 @@ final class ToolStore: ObservableObject {
                 cacheWrites.async { LocalResources.defaults.set(encoded, forKey: LocalResources.settings) }
             } catch { errorMessage = AppText.text("设置保存失败：\(error.localizedDescription)") }
             downloads.configure(settings)
+            if oldValue.localInstallHost != settings.localInstallHost {
+                renewCertificateForInstallHost(settings.localInstallHost)
+            }
             if oldValue.proMode != settings.proMode {
                 tabs.reconcile(with: tabOrder)
                 if !settings.proMode {
@@ -298,7 +301,26 @@ final class ToolStore: ObservableObject {
     private var subscriptions = Set<AnyCancellable>()
     private var lastAccountID: String?
     private var accountSyncTask: Task<Void, Never>?
+    private var hostCertificateTask: Task<Void, Never>?
     private var ownedArtworkAttempted = Set<String>()
+
+    /// The local install address was committed: make the device-created leaf
+    /// cover it, so a custom address works without a manual renewal. Runs off
+    /// the main thread; only the latest address is reported.
+    private func renewCertificateForInstallHost(_ host: String) {
+        hostCertificateTask?.cancel()
+        let previous = hostCertificateTask
+        hostCertificateTask = Task { [weak self] in
+            await previous?.value
+            let renewed = await Task.detached(priority: .userInitiated) {
+                InstallationCertificate.renewLocalIdentityIfHostUncovered(host)
+            }.value
+            guard renewed else { return }
+            ManifestBuilder.invalidateLoopbackHostCache()
+            guard !Task.isCancelled, let self else { return }
+            self.infoMessage = AppText.text("安装证书已续期，已信任的根证书继续有效。")
+        }
+    }
 
     init(downloadManager: DownloadManager? = nil) {
         downloads = downloadManager ?? DownloadManager()
@@ -317,10 +339,13 @@ final class ToolStore: ObservableObject {
         // Renew the device-created install certificate before its one-year leaf
         // expires, so an install never fails because nobody opened the settings
         // page. Runs off the main thread; the trusted root profile is reused.
+        // Also re-sign when the saved address isn't in the leaf (changed by an
+        // earlier version that never renewed, or by a restored backup).
         let renewHost = settings.localInstallHost
         Task.detached(priority: .utility) {
-            let extraHosts = (renewHost.isEmpty || renewHost == ManifestBuilder.defaultLocalHost) ? [] : [renewHost]
-            InstallationCertificate.renewLocalIdentityIfDue(extraHosts: extraHosts)
+            if !InstallationCertificate.renewLocalIdentityIfDue(extraHosts: InstallationCertificate.extraHosts(for: renewHost)) {
+                InstallationCertificate.renewLocalIdentityIfHostUncovered(renewHost)
+            }
         }
         apple.$activeID.dropFirst().removeDuplicates().sink { [weak self] id in
             guard let self else { return }

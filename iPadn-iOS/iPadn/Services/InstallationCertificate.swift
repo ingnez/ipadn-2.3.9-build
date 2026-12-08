@@ -96,8 +96,12 @@ enum InstallationCertificate {
         guard let saved = try stored(), let root = saved.localRoot, let id = saved.localIdentifier else { return nil }
         return try LocalInstallationIdentityFactory.Material(pkcs12: saved.data, password: saved.password, rootCertificate: root, identifier: id).profile()
     }
+    /// Serializes read-renew-write of the stored identity, so a background
+    /// renewal can't overwrite a certificate created or imported meanwhile.
+    private static let writeLock = NSRecursiveLock()
     static func save(data: Data, password: String, localRoot: Data? = nil, localIdentifier: UUID? = nil,
                      localCAKey: Data? = nil, localIssuedAt: Date? = nil) throws {
+        writeLock.lock(); defer { writeLock.unlock() }
         _ = try importPKCS12(data, password: password)
         if localCAKey == nil, let previous = try? stored(), previous.localIdentifier == localIdentifier,
            let carried = previous.localCAKey {
@@ -130,6 +134,7 @@ enum InstallationCertificate {
     /// key. The trusted root profile stays valid, so users do not reinstall it.
     @discardableResult
     static func renewLocalIdentity(extraHosts: [String] = []) throws -> Identity? {
+        writeLock.lock(); defer { writeLock.unlock() }
         guard let saved = try stored(), let caKey = saved.localCAKey,
               let root = saved.localRoot, let id = saved.localIdentifier else { return nil }
         let material = try LocalInstallationIdentityFactory.renewServerIdentity(
@@ -153,6 +158,7 @@ enum InstallationCertificate {
     /// written. The trusted root profile stays valid, so nothing is reinstalled.
     @discardableResult
     static func renewLocalIdentityIfDue(extraHosts: [String] = []) -> Bool {
+        writeLock.lock(); defer { writeLock.unlock() }
         guard localRenewalDue() else { return false }
         do {
             let renewed = try renewLocalIdentity(extraHosts: extraHosts) != nil
@@ -166,4 +172,47 @@ enum InstallationCertificate {
 
     /// When the current local leaf was signed, for the settings page.
     static var localIssuedAt: Date? { (try? stored())?.localIssuedAt }
+
+    /// Host names to add to a device-created leaf for the configured install
+    /// address. The default address is already in the built-in SAN list.
+    static func extraHosts(for configuredHost: String) -> [String] {
+        let host = configuredHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return (host.isEmpty || host == ManifestBuilder.defaultLocalHost) ? [] : [host]
+    }
+
+    /// Whether the leaf in `pkcs12` is valid for `host` when chained to `root`
+    /// (the device-created CA), independent of whether the user has trusted
+    /// that CA yet. False for an expired leaf or a host missing from the SAN.
+    static func leaf(_ pkcs12: Data, password: String, root: Data, covers host: String) -> Bool {
+        guard let identity = try? importPKCS12(pkcs12, password: password),
+              let anchor = SecCertificateCreateWithData(nil, root as CFData) else { return false }
+        var trust: SecTrust?
+        guard SecTrustCreateWithCertificates(identity.certificates as CFArray, SecPolicyCreateSSL(true, host as CFString), &trust) == errSecSuccess,
+              let trust else { return false }
+        SecTrustSetAnchorCertificates(trust, [anchor] as CFArray)
+        SecTrustSetAnchorCertificatesOnly(trust, true)
+        SecTrustSetNetworkFetchAllowed(trust, false)
+        return SecTrustEvaluateWithError(trust, nil)
+    }
+
+    /// The install address changed (settings page, backup import, or an
+    /// earlier version that never renewed): if this device created the CA and
+    /// the current leaf does not cover the address, re-sign the leaf so it
+    /// does. The trusted root profile stays valid. Imported certificates are
+    /// left alone (no CA key). Returns true when a new leaf was written.
+    @discardableResult
+    static func renewLocalIdentityIfHostUncovered(_ configuredHost: String) -> Bool {
+        writeLock.lock(); defer { writeLock.unlock() }
+        guard let host = try? ManifestBuilder.localHost(configuredHost),
+              let saved = try? stored(), saved.localCAKey != nil, let root = saved.localRoot,
+              !leaf(saved.data, password: saved.password, root: root, covers: host) else { return false }
+        do {
+            let renewed = try renewLocalIdentity(extraHosts: extraHosts(for: host)) != nil
+            if renewed { AppLog.info("installation leaf renewed for a changed install address") }
+            return renewed
+        } catch {
+            AppLog.warn("installation leaf renewal for changed address failed: \(error.localizedDescription)")
+            return false
+        }
+    }
 }

@@ -20,6 +20,10 @@ struct InstallationSettingsView: View {
     /// Which action is running, shown with a spinner on its own row.
     @State private var working: Action?
     @State private var checkTask: Task<Void, Never>?
+    /// Address being typed; written to settings only on Return, when the field
+    /// loses focus or the page closes, not on every keystroke.
+    @State private var hostDraft: String?
+    @FocusState private var hostFocused: Bool
     private enum Action { case create, profile, check, connection }
     /// What the file picker is importing.
     private enum ImportKind { case certificate, pairingFile }
@@ -124,8 +128,12 @@ struct InstallationSettingsView: View {
                 }
             } else if store.settings.localInstallation {
                 Section {
-                    TextField("服务器地址", text: $store.settings.localInstallHost)
+                    TextField("服务器地址", text: Binding(get: { hostDraft ?? store.settings.localInstallHost },
+                                                          set: { hostDraft = $0 }))
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        .focused($hostFocused).submitLabel(.done)
+                        .onSubmit { commitHostDraft() }
+                        .accessibilityIdentifier("installation.local-host")
                     LabeledContent("证书", value: certificateName == Self.notImported ? AppText.text("未导入") : certificateName)
                     Button {
                         if certificateName == Self.notImported { createLocalCertificate() }
@@ -173,7 +181,10 @@ struct InstallationSettingsView: View {
                     store.infoMessage = AppText.text("已从 iPadn 文件夹导入配对文件。请在 LocalDevVPN 中连接后点按「检查连接」。")
                 }
             }
-            .onDisappear { checkTask?.cancel(); checkTask = nil }
+            .onDisappear { commitHostDraft(); checkTask?.cancel(); checkTask = nil }
+            .compatibleOnChange(of: hostFocused) { focused in
+                if !focused { commitHostDraft() }
+            }
             .compatibleOnChange(of: scenePhase) { phase in
                 if phase != .active, working == .profile { working = nil }
                 if phase == .active {
@@ -318,11 +329,19 @@ struct InstallationSettingsView: View {
         }
         catch { issue = error.localizedDescription }
     }
+    /// Saves the typed address once. Unchanged text writes nothing.
+    private func commitHostDraft() {
+        guard let draft = hostDraft else { return }
+        hostDraft = nil
+        if draft != store.settings.localInstallHost { store.settings.localInstallHost = draft }
+    }
     private func createLocalCertificate() {
         guard !busy else { return }; busy = true; working = .create
         UX.feedback()
         // Custom host names go into the leaf's SAN so one profile covers them all.
-        let customHost = store.settings.localInstallHost
+        // A typed-but-uncommitted address counts; the address is reset below anyway.
+        let customHost = hostDraft ?? store.settings.localInstallHost
+        hostDraft = nil
         let extraHosts = (customHost.isEmpty || customHost == ManifestBuilder.defaultLocalHost) ? [] : [customHost]
         Task {
             defer { busy = false; working = nil }
@@ -418,6 +437,7 @@ struct InstallationSettingsView: View {
         }
     }
     private func checkCertificate() {
+        commitHostDraft()
         guard !busy else { return }; busy = true; working = .check
         UX.feedback()
         checkTask?.cancel()

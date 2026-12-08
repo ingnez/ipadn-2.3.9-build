@@ -247,6 +247,34 @@ final class InstallationTests: XCTestCase {
         XCTAssertEqual(results.0, "127.0.0.1")
         XCTAssertEqual(results.1, "127.0.0.1")
     }
+    func testExtraHostsForConfiguredInstallAddress() {
+        XCTAssertEqual(InstallationCertificate.extraHosts(for: ManifestBuilder.defaultLocalHost), [])
+        XCTAssertEqual(InstallationCertificate.extraHosts(for: "  "), [])
+        XCTAssertEqual(InstallationCertificate.extraHosts(for: " Install.Example.com "), ["install.example.com"])
+    }
+    /// C1: after the address changes, the stored leaf is checked against the
+    /// device CA (trusted or not) and re-signed to cover the new address.
+    func testLeafCoverageDetectsChangedAddressAndRenewalCoversIt() throws {
+        let material = try LocalInstallationIdentityFactory.create()
+        let caKey = try XCTUnwrap(material.caKey)
+        func covers(_ m: LocalInstallationIdentityFactory.Material, _ host: String, root: Data? = nil) -> Bool {
+            InstallationCertificate.leaf(m.pkcs12, password: m.password, root: root ?? material.rootCertificate, covers: host)
+        }
+        XCTAssertTrue(covers(material, ManifestBuilder.defaultLocalHost))
+        XCTAssertTrue(covers(material, "127.0.0.1"))
+        XCTAssertFalse(covers(material, "install.example.com"))
+        // Another device CA does not vouch for this leaf.
+        let otherRoot = try LocalInstallationIdentityFactory.create().rootCertificate
+        XCTAssertFalse(covers(material, ManifestBuilder.defaultLocalHost, root: otherRoot))
+        XCTAssertFalse(InstallationCertificate.leaf(Data([1, 2, 3]), password: "", root: material.rootCertificate, covers: "127.0.0.1"))
+
+        let renewed = try LocalInstallationIdentityFactory.renewServerIdentity(
+            caKey: caKey, caCertificate: material.rootCertificate, identifier: material.identifier,
+            extraHosts: InstallationCertificate.extraHosts(for: "Install.Example.com"))
+        XCTAssertTrue(covers(renewed, "install.example.com"))
+        XCTAssertTrue(covers(renewed, ManifestBuilder.defaultLocalHost))
+        XCTAssertEqual(renewed.rootCertificate, material.rootCertificate, "renewal must keep the trusted root")
+    }
     private func fixture() throws -> InstallationCertificate.Identity {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "localhost-test-only", withExtension: "p12"))
         return try InstallationCertificate.importPKCS12(Data(contentsOf: url), password: "test-only")

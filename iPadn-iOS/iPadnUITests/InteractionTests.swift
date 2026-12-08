@@ -298,6 +298,49 @@ final class InteractionTests: XCTestCase {
         XCTAssertTrue(app.buttons["installation.local-profile"].waitForExistence(timeout: 20))
         attach("20-local-certificate-created", app: app)
     }
+    /// A custom local install address is saved on Return (not per keystroke),
+    /// and saving it re-signs the device-created leaf to cover the address.
+    func testCustomLocalInstallAddressRenewsCertificateOnReturn() {
+        let app = Self.launchableApp()
+        app.launchArguments = Self.languageArguments + ["--visual-preview", "--downloads"]
+        app.launch()
+        app.buttons["download.filter.menu"].tap()
+        app.buttons["download.filter.已完成"].tap()
+        let install = app.buttons["安装"].firstMatch
+        XCTAssertTrue(install.waitForExistence(timeout: 10)); install.tap()
+        let settings = app.buttons["installation.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5)); settings.tap()
+        let localMode = app.buttons["本机证书"]
+        for _ in 0..<3 where localMode.exists && !localMode.isHittable { app.swipeDown() }
+        XCTAssertTrue(localMode.waitForExistence(timeout: 5)); localMode.tap()
+        let create = app.buttons["installation.create-certificate"]
+        if !create.isHittable { app.swipeUp() }
+        XCTAssertTrue(create.waitForExistence(timeout: 5)); create.tap()
+        // Preview data may already hold a certificate: confirm the replacement.
+        let replace = app.alerts.buttons.matching(NSPredicate(format: "label IN %@", ["替换", "重新创建", "创建"])).firstMatch
+        if replace.waitForExistence(timeout: 2) { replace.tap() }
+        XCTAssertTrue(app.buttons["installation.local-profile"].waitForExistence(timeout: 20))
+        // Let the "certificate created" notice leave the top of the screen.
+        let created = app.buttons["notice.banner"]
+        _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: created)], timeout: 8)
+
+        let field = app.textFields["installation.local-host"]
+        if !field.isHittable { app.swipeDown() }
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        let current = field.value as? String ?? ""
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count + 2))
+        field.typeText("install.example.com")
+        let renewed = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
+                                                       "notice.banner", "安装证书已续期")).firstMatch
+        // Typing alone saves nothing, so nothing is renewed yet.
+        XCTAssertFalse(renewed.waitForExistence(timeout: 3), "address was saved before Return")
+        field.typeText("\n")
+        let shown = renewed.waitForExistence(timeout: 20)
+        attach("20b-custom-host-renewed", app: app)
+        XCTAssertTrue(shown, "certificate was not renewed for the new address")
+        XCTAssertEqual(field.value as? String, "install.example.com")
+    }
     func testSystemActuallyChangesAlternateIconAndRestoresDefault() {
         let app = Self.launchableApp()
         app.launchArguments = Self.languageArguments + ["--visual-preview", "--accounts", "--system-icon-test"]
