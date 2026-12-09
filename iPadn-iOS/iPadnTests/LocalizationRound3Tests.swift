@@ -64,6 +64,14 @@ final class LocalizationRound3Tests: XCTestCase {
         XCTAssertTrue(AppText.text(footer, in: hant).contains("必須設定密碼加密"))
     }
 
+    /// 2.4.0 port: the decrypt-options footer now says the cleanup is on by default.
+    func testStripMetadataFooterSaysOnByDefault() {
+        let footer: String.LocalizationValue = "默认开启。完全解密将自动移除 META-INF、iTunesMetadata.plist、_MASReceipt 与 SC_Info；部分解密仍保留 SC_Info。"
+        XCTAssertTrue(AppText.text(footer, in: en).hasPrefix("Enabled by default."))
+        XCTAssertTrue(AppText.text(footer, in: hant).hasPrefix("預設開啟。"))
+        XCTAssertEqual(AppText.text("商店地区：\("US")", in: en), "Storefront: US")
+    }
+
     func testTraditionalChineseIsNotTheSimplifiedSource() {
         XCTAssertEqual(AppText.text("续期本机安装证书", in: hant), "續期本機安裝憑證")
         XCTAssertEqual(AppText.text("重试下载", in: hant), "重試下載")

@@ -41,7 +41,7 @@ final class FairPlayService: ObservableObject {
     }
 
     private static let autoKey = "fairplay.autoDecrypt"
-    private static let stripMetadataKey = "fairplay.stripStoreMetadata"
+    static let stripMetadataKey = "fairplay.stripStoreMetadata"
     private static let logQueue = DispatchQueue(label: "iPadn.fairplay-log", qos: .utility)
     private var cancelFlag = CancelFlag()
     private var task: Task<Void, Never>?
@@ -50,7 +50,15 @@ final class FairPlayService: ObservableObject {
 
     init() {
         autoDecryptOnComplete = UserDefaults.standard.bool(forKey: Self.autoKey)
-        stripStoreMetadata = UserDefaults.standard.bool(forKey: Self.stripMetadataKey)
+        stripStoreMetadata = Self.resolvedStripStoreMetadata(in: .standard)
+    }
+
+    /// On by default since 2.4.0. `didSet` only writes when the user flips the
+    /// toggle, so an existing user who never touched it has no stored value and
+    /// moves to the new default; anyone who explicitly chose on or off keeps it.
+    static func resolvedStripStoreMetadata(in defaults: UserDefaults) -> Bool {
+        guard defaults.object(forKey: stripMetadataKey) != nil else { return true }
+        return defaults.bool(forKey: stripMetadataKey)
     }
 
     var isRunning: Bool { phase == .running }

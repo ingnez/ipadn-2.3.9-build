@@ -360,10 +360,12 @@ struct DecryptDetailView: View {
                                 .font(.subheadline)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        Text(DiagnosticRedactor.sanitize(failure.advice))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if !failure.advice.isEmpty {
+                            Text(verbatim: failure.advice)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 default:
                     EmptyView()

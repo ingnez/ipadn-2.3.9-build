@@ -121,6 +121,9 @@
         try { return await operation(); }
         finally { logger(JSON.stringify({ event: "stageEnd", stage, durationMs: performance.now() - at })); }
       };
+      if (typeof WebAssembly !== "object" || !WebAssembly || typeof WebAssembly.instantiate !== "function") {
+        throw new Error("WebAssembly is disabled in WebKit (Lockdown Mode)");
+      }
       if (typeof root.MUnicorn !== "function") await timed("runtime.unicorn.script", () => loadScript(unicornURL));
       if (typeof root.MUnicorn !== "function") throw new Error("Unicorn.js factory is unavailable");
       root.unicornModule = await timed("runtime.unicorn.instantiate", () => root.MUnicorn());
@@ -130,13 +133,27 @@
       if (typeof root.Go !== "function") await timed("runtime.go.script", () => loadScript(wasmExecURL));
       if (typeof root.Go !== "function") throw new Error("Go WASM runtime is unavailable");
 
-      const bytes = await timed("runtime.sap.fetch", async () => {
+      const go = new root.Go();
+      const compiled = await timed("runtime.sap.instantiate", async () => {
         const response = await fetch(wasmURL, { cache: "no-store" });
         if (!response.ok) throw new Error("load SAP WASM failed: " + response.status);
-        return response.arrayBuffer();
+        const contentType = response.headers && typeof response.headers.get === "function"
+          ? (response.headers.get("content-type") || "").toLowerCase()
+          : "";
+        if (typeof WebAssembly.instantiateStreaming === "function" && response.body && contentType.includes("application/wasm")) {
+          try {
+            return await WebAssembly.instantiateStreaming(response, go.importObject);
+          } catch (_) {
+            if (response.bodyUsed) {
+              const fallback = await fetch(wasmURL, { cache: "no-store" });
+              if (!fallback.ok) throw new Error("load SAP WASM failed: " + fallback.status);
+              return await WebAssembly.instantiate(await fallback.arrayBuffer(), go.importObject);
+            }
+          }
+        }
+        const bytes = await response.arrayBuffer();
+        return await WebAssembly.instantiate(bytes, go.importObject);
       });
-      const go = new root.Go();
-      const compiled = await timed("runtime.sap.instantiate", () => WebAssembly.instantiate(bytes, go.importObject));
       go.run(compiled.instance);
 
       const deadline = Date.now() + 30000;

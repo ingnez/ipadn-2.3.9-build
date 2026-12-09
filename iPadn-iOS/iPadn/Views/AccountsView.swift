@@ -353,6 +353,12 @@ private struct AccountsListContent: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(textLimit)
                     }
+                    if let country = StoreService.country(forStorefront: account.storeFront) {
+                        Text("商店地区：\(country)")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(textLimit)
+                    }
                     if account.needsReauthentication {
                         Text("需重新登录以恢复下载凭据")
                             .font(.caption2)

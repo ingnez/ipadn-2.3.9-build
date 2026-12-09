@@ -168,4 +168,26 @@ final class FairPlayTests: XCTestCase {
         XCTAssertFalse(FairPlayDecryptor.shouldOmitOnPack(relativePath: "Payload/Demo.app/Info.plist", stripStoreMetadata: true, omitSCInfo: true))
         XCTAssertFalse(FairPlayDecryptor.shouldOmitOnPack(relativePath: "Payload/Demo.app/iTunesMetadata.plist", stripStoreMetadata: true, omitSCInfo: true))
     }
+
+    // 2.4.0 port: "strip store metadata" defaults to on. A user who never
+    // touched the toggle has no stored value and gets the new default; an
+    // explicit choice (on or off) must survive the upgrade.
+    @MainActor
+    func testStripStoreMetadataDefaultsOnAndKeepsExplicitChoice() throws {
+        let suite = "FairPlayTests.strip.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertNil(defaults.object(forKey: FairPlayService.stripMetadataKey))
+        XCTAssertTrue(FairPlayService.resolvedStripStoreMetadata(in: defaults))
+
+        defaults.set(false, forKey: FairPlayService.stripMetadataKey)
+        XCTAssertFalse(FairPlayService.resolvedStripStoreMetadata(in: defaults))
+
+        defaults.set(true, forKey: FairPlayService.stripMetadataKey)
+        XCTAssertTrue(FairPlayService.resolvedStripStoreMetadata(in: defaults))
+
+        defaults.removeObject(forKey: FairPlayService.stripMetadataKey)
+        XCTAssertTrue(FairPlayService.resolvedStripStoreMetadata(in: defaults))
+    }
 }

@@ -798,13 +798,12 @@ private struct RevealDeleteModifier: ViewModifier {
             .frame(maxWidth: .infinity, minHeight: style == .compact ? compactHeight * (60.0 / 36) : actionSize * (76.0 / 52), alignment: .leading)
             .background(Color(.secondarySystemGroupedBackground), in: cardShape(rounding: cardRounding))
             .overlay {
+                // Keep undo restoration clean like Telegram: a feather-light surface pulse with
+                // no dark stroke border that would collapse into a horizontal black line while
+                // the restored List row expands from 0 height.
                 cardShape(rounding: cardRounding)
-                    .fill(UX.tint.opacity(restored && !reduceMotion ? 0.045 : 0))
-                    .overlay {
-                        cardShape(rounding: cardRounding)
-                            .stroke(UX.tint.opacity(restored && !reduceMotion ? 0.28 : 0), lineWidth: 1.25)
-                    }
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.45), value: restored)
+                    .fill(Color.primary.opacity(restored && !reduceMotion ? 0.035 : 0))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: restored)
                     .allowsHitTesting(false)
             }
             // Clip the surface before translating it, so its background, content

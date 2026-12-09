@@ -621,6 +621,9 @@ struct AppDetailView: View {
     private var stripItems: [InfoStripItem] {
         let platform = store.settings.store.platform
         var items: [InfoStripItem] = []
+        if !app.isFree && !app.isDelisted && !app.price.isEmpty {
+            items.append(InfoStripItem(caption: "价格", value: app.price, detail: store.settings.store.country))
+        }
         if app.rating > 0 {
             items.append(InfoStripItem(caption: "评分", value: String(format: "%.1f", app.rating),
                                        detail: String(repeating: "★", count: max(0, min(5, Int(app.rating.rounded()))))))

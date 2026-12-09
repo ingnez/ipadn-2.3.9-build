@@ -1254,33 +1254,39 @@ struct InfoStripItem: View {
     }
 }
 
-/// Six separate digit boxes like Apple's two-factor screen. Backed by one
-/// hidden one-time-code field so paste and SMS/AutoFill keep working.
+/// Six separate digit boxes like Apple's two-factor screen. Backed by a UIKit
+/// one-time-code `UITextField` so iPadOS Stage Manager / system 2FA alerts never
+/// leave SwiftUI's `@FocusState` stuck while the software keyboard stays hidden.
 struct VerificationCodeField: View {
     @Binding var code: String
     var length = 6
     var disabled = false
     var onComplete: (String) -> Void
-    @FocusState private var focused: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var focused = false
+    @State private var focusRequest = 0
+    @State private var forceKeyboardReload = false
+    @State private var lastActiveRecovery: TimeInterval = 0
+
     var body: some View {
         ZStack {
-            TextField("", text: $code)
-                .keyboardType(.numberPad)
-                .textContentType(.oneTimeCode)
-                .focused($focused)
-                .disabled(disabled)
-                .foregroundStyle(.clear).tint(.clear)
-                .frame(width: 1, height: 1).opacity(0.02)
-                .accessibilityIdentifier("apple.verification.code")
-                .compatibleOnChange(of: code) { value in
-                    let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(length))
-                    if digits != value { code = digits; return }
-                    if digits.count == length { onComplete(digits) }
-                }
+            VerificationCodeInputField(
+                code: $code,
+                isFocused: $focused,
+                length: length,
+                disabled: disabled,
+                focusRequest: focusRequest,
+                forceKeyboardReload: forceKeyboardReload,
+                onComplete: onComplete
+            )
+            .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
+            .opacity(0.02)
+            .accessibilityIdentifier("apple.verification.code")
+
             HStack(spacing: 10) {
                 ForEach(0..<length, id: \.self) { index in
                     let characters = Array(code)
-                    let current = index == characters.count && focused
+                    let current = index == characters.count && focused && !disabled
                     Text(index < characters.count ? String(characters[index]) : "")
                         .font(.title.monospacedDigit().weight(.semibold))
                         .frame(width: 44, height: 56)
@@ -1292,12 +1298,191 @@ struct VerificationCodeField: View {
             }
             .environment(\.layoutDirection, .leftToRight)
             .contentShape(Rectangle())
-            .onTapGesture { focused = true }
+            .onTapGesture { requestFocus(forceReload: true) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("验证码，已输入 \(code.count) 位")
         }
-        .onAppear { if !disabled { focused = true } }
-        .compatibleOnChange(of: disabled) { value in if !value { focused = true } }
+        .onAppear { requestFocus(forceReload: false) }
+        .compatibleOnChange(of: disabled) { value in
+            if !value { requestFocus(forceReload: false) }
+        }
+        .compatibleOnChange(of: scenePhase) { phase in
+            // After dismissing Apple's system 2FA popup on iPadOS, the app scene
+            // transitions back to `.active`; re-assert first responder so the
+            // software keyboard returns automatically.
+            if phase == .active { requestActiveRecoveryFocus() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            requestActiveRecoveryFocus()
+        }
+    }
+
+    private func requestActiveRecoveryFocus() {
+        let now = Date().timeIntervalSinceReferenceDate
+        guard now - lastActiveRecovery > 0.3 else { return }
+        lastActiveRecovery = now
+        requestFocus(forceReload: true)
+    }
+
+    private func requestFocus(forceReload: Bool) {
+        guard !disabled else { return }
+        forceKeyboardReload = forceReload
+        focusRequest &+= 1
+    }
+}
+
+private struct VerificationCodeInputField: UIViewRepresentable {
+    @Binding var code: String
+    @Binding var isFocused: Bool
+    let length: Int
+    let disabled: Bool
+    let focusRequest: Int
+    let forceKeyboardReload: Bool
+    let onComplete: (String) -> Void
+
+    final class HiddenCursorTextField: UITextField {
+        override func caretRect(for position: UITextPosition) -> CGRect { .zero }
+        override func selectionRects(for range: UITextRange) -> [UITextSelectionRect] { [] }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: VerificationCodeInputField
+        var lastFocusRequest = -1
+        var lastCompletedCode: String?
+        private var pendingRetry: DispatchWorkItem?
+
+        init(_ parent: VerificationCodeInputField) {
+            self.parent = parent
+        }
+
+        deinit {
+            pendingRetry?.cancel()
+        }
+
+        @objc func editingChanged(_ textField: UITextField) {
+            applyText(textField.text ?? "", to: textField)
+        }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            if !parent.isFocused {
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.isFocused = true
+                }
+            }
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            if parent.isFocused {
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.isFocused = false
+                }
+            }
+        }
+
+        func textField(
+            _ textField: UITextField,
+            shouldChangeCharactersIn range: NSRange,
+            replacementString string: String
+        ) -> Bool {
+            guard !parent.disabled else { return false }
+            let current = textField.text ?? ""
+            guard let swiftRange = Range(range, in: current) else { return false }
+            let proposed = current.replacingCharacters(in: swiftRange, with: string)
+            applyText(proposed, to: textField)
+            return false
+        }
+
+        private func applyText(_ raw: String, to textField: UITextField) {
+            let digits = String(raw.filter { $0.isASCII && $0.isNumber }.prefix(parent.length))
+            if textField.text != digits {
+                textField.text = digits
+            }
+            if digits.count < parent.length {
+                lastCompletedCode = nil
+            }
+            if parent.code != digits {
+                parent.code = digits
+            }
+            if digits.count == parent.length, lastCompletedCode != digits {
+                lastCompletedCode = digits
+                parent.onComplete(digits)
+            }
+        }
+
+        func focusIfNeeded(_ textField: UITextField, forceReload: Bool) {
+            guard !parent.disabled else {
+                pendingRetry?.cancel()
+                if textField.isFirstResponder { textField.resignFirstResponder() }
+                return
+            }
+            pendingRetry?.cancel()
+
+            let attempt: () -> Void = { [weak textField] in
+                guard let textField, textField.window != nil, textField.isEnabled else { return }
+                if textField.isFirstResponder {
+                    if forceReload {
+                        // On iPadOS Stage Manager, dismissing a system alert can hide the
+                        // software keyboard while keeping `isFirstResponder == true`.
+                        // Cycling responder forces UIKit to present the keyboard again.
+                        textField.resignFirstResponder()
+                        DispatchQueue.main.async { [weak textField] in
+                            guard let textField, textField.window != nil, textField.isEnabled else { return }
+                            textField.becomeFirstResponder()
+                        }
+                    }
+                } else {
+                    textField.becomeFirstResponder()
+                }
+            }
+
+            DispatchQueue.main.async(execute: attempt)
+            // Retry once briefly in case the window was still transitioning back from
+            // SpringBoard's 2FA alert when `didBecomeActive` fired.
+            let retry = DispatchWorkItem { [weak textField] in
+                guard let textField, textField.window != nil, textField.isEnabled else { return }
+                if !textField.isFirstResponder {
+                    textField.becomeFirstResponder()
+                }
+            }
+            pendingRetry = retry
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: retry)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = HiddenCursorTextField()
+        field.keyboardType = .numberPad
+        field.textContentType = .oneTimeCode
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.textColor = .clear
+        field.tintColor = .clear
+        field.backgroundColor = .clear
+        field.borderStyle = .none
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
+        return field
+    }
+
+    func updateUIView(_ uiView: UITextField, context: Context) {
+        context.coordinator.parent = self
+        uiView.isEnabled = !disabled
+        if uiView.text != code {
+            uiView.text = code
+        }
+        if code.count < length {
+            context.coordinator.lastCompletedCode = nil
+        }
+        if disabled {
+            if uiView.isFirstResponder { uiView.resignFirstResponder() }
+            return
+        }
+        if context.coordinator.lastFocusRequest != focusRequest {
+            context.coordinator.lastFocusRequest = focusRequest
+            context.coordinator.focusIfNeeded(uiView, forceReload: forceKeyboardReload)
+        }
     }
 }
 
