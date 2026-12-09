@@ -248,7 +248,7 @@ struct AccountProfileBackup: Codable, Equatable {
     static let schemaIdentifier = "app.ipadn.account-profiles"
     static let currentFormat = 1
     static let supportedKind = "profile"
-    static let maxImportBytes = 5 * 1024 * 1024
+    static let maxImportBytes = 16 * 1024 * 1024
 
     var schema: String = Self.schemaIdentifier
     var format: Int = Self.currentFormat

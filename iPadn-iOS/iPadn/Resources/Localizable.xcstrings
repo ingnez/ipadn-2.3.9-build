@@ -144910,72 +144910,72 @@
         }
       }
     },
-    "导出或恢复应用设置、版本来源、关注与应用记录、最近搜索，以及全部 Apple 账号资料、Cookie、登录令牌、密码与设备凭证。包含账号凭据时必须设置密码加密；只导出设置与关注记录时可以明文导出。不包含已下载的安装包。": {
+    "导出或恢复应用设置、版本来源、关注与应用记录、最近搜索，以及全部 Apple 账号资料、自定义头像、Cookie、登录令牌、密码与设备凭证。包含账号凭据时必须设置密码加密；只导出设置与关注记录时可以明文导出。不包含已下载的安装包。": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "导出或恢复应用设置、版本来源、关注与应用记录、最近搜索，以及全部 Apple 账号资料、Cookie、登录令牌、密码与设备凭证。包含账号凭据时必须设置密码加密；只导出设置与关注记录时可以明文导出。不包含已下载的安装包。"
+            "value": "导出或恢复应用设置、版本来源、关注与应用记录、最近搜索，以及全部 Apple 账号资料、自定义头像、Cookie、登录令牌、密码与设备凭证。包含账号凭据时必须设置密码加密；只导出设置与关注记录时可以明文导出。不包含已下载的安装包。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Export or restore app settings, version sources, followed apps and app records, recent searches, and all Apple ID data, cookies, sign-in tokens, passwords and device credentials. A backup that includes account credentials must be password-encrypted; settings and followed apps alone can be exported as plain JSON. Downloaded packages are not included."
+            "value": "Export or restore app settings, version sources, followed apps and app records, recent searches, and all Apple ID data, custom avatars, cookies, sign-in tokens, passwords and device credentials. A backup that includes account credentials must be password-encrypted; settings and followed apps alone can be exported as plain JSON. Downloaded packages are not included."
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "匯出或恢復 App 設定、版本來源、關注與 App 紀錄、最近搜尋，以及全部 Apple 帳號資料、Cookie、登入權杖、密碼與裝置憑證。包含帳號憑證時必須設定密碼加密；僅匯出設定與關注紀錄時可以明文匯出。不包含已下載的安裝包。"
+            "value": "匯出或恢復 App 設定、版本來源、關注與 App 紀錄、最近搜尋，以及全部 Apple 帳號資料、自訂頭像、Cookie、登入權杖、密碼與裝置憑證。包含帳號憑證時必須設定密碼加密；僅匯出設定與關注紀錄時可以明文匯出。不包含已下載的安裝包。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "アプリ設定、バージョン取得元、フォローとアプリ記録、最近の検索、すべての Apple ID データ、Cookie、サインイントークン、パスワード、デバイス資格情報を書き出し・復元します。アカウント資格情報を含む場合はパスワードによる暗号化が必須で、設定とフォロー記録のみなら平文で書き出せます。ダウンロード済みパッケージは含みません。"
+            "value": "アプリ設定、バージョン取得元、フォローとアプリ記録、最近の検索、すべての Apple ID データ、カスタムアバター、Cookie、サインイントークン、パスワード、デバイス資格情報を書き出し・復元します。アカウント資格情報を含む場合はパスワードによる暗号化が必須で、設定とフォロー記録のみなら平文で書き出せます。ダウンロード済みパッケージは含みません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "앱 설정, 버전 소스, 팔로우 및 앱 기록, 최근 검색과 모든 Apple ID 데이터, 쿠키, 로그인 토큰, 암호, 기기 자격 증명을 내보내거나 복원합니다. 계정 자격 증명을 포함하면 비밀번호 암호화가 필수이며, 설정과 팔로우 기록만은 일반 JSON으로 내보낼 수 있습니다. 다운로드한 패키지는 포함되지 않습니다."
+            "value": "앱 설정, 버전 소스, 팔로우 및 앱 기록, 최근 검색과 모든 Apple ID 데이터, 사용자 지정 아바타, 쿠키, 로그인 토큰, 암호, 기기 자격 증명을 내보내거나 복원합니다. 계정 자격 증명을 포함하면 비밀번호 암호화가 필수이며, 설정과 팔로우 기록만은 일반 JSON으로 내보낼 수 있습니다. 다운로드한 패키지는 포함되지 않습니다."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Экспорт и восстановление настроек, источников версий, отслеживаемых приложений и записей, недавних запросов, а также всех данных Apple ID, cookie, токенов входа, паролей и учётных данных устройства. Копия с учётными данными обязательно шифруется паролем; только настройки и отслеживание можно экспортировать открытым JSON. Загруженные пакеты не включаются."
+            "value": "Экспорт и восстановление настроек, источников версий, отслеживаемых приложений и записей, недавних запросов, а также всех данных Apple ID, пользовательских аватаров, cookie, токенов входа, паролей и учётных данных устройства. Копия с учётными данными обязательно шифруется паролем; только настройки и отслеживание можно экспортировать открытым JSON. Загруженные пакеты не включаются."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Exporta o restaura ajustes, fuentes de versiones, apps seguidas y registros, búsquedas recientes y todos los datos de Apple ID, cookies, tokens de sesión, contraseñas y credenciales del dispositivo. Si incluye credenciales, la copia debe cifrarse con contraseña; solo ajustes y apps seguidas pueden exportarse sin cifrar. No incluye paquetes descargados."
+            "value": "Exporta o restaura ajustes, fuentes de versiones, apps seguidas y registros, búsquedas recientes y todos los datos de Apple ID, avatares personalizados, cookies, tokens de sesión, contraseñas y credenciales del dispositivo. Si incluye credenciales, la copia debe cifrarse con contraseña; solo ajustes y apps seguidas pueden exportarse sin cifrar. No incluye paquetes descargados."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Exporte ou restaure les réglages, sources de versions, apps suivies et historiques, recherches récentes et toutes les données Apple ID, cookies, jetons de connexion, mots de passe et identifiants de l’appareil. Une sauvegarde contenant des identifiants doit être chiffrée par mot de passe ; seuls les réglages et apps suivies peuvent être exportés en clair. Les paquets téléchargés ne sont pas inclus."
+            "value": "Exporte ou restaure les réglages, sources de versions, apps suivies et historiques, recherches récentes et toutes les données Apple ID, avatars personnalisés, cookies, jetons de connexion, mots de passe et identifiants de l’appareil. Une sauvegarde contenant des identifiants doit être chiffrée par mot de passe ; seuls les réglages et apps suivies peuvent être exportés en clair. Les paquets téléchargés ne sont pas inclus."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Exportiert oder stellt Einstellungen, Versionsquellen, beobachtete Apps und App-Verlauf, letzte Suchen sowie alle Apple-ID-Daten, Cookies, Anmeldetokens, Passwörter und Gerätezugangsdaten wieder her. Ein Backup mit Zugangsdaten muss per Passwort verschlüsselt werden; nur Einstellungen und beobachtete Apps lassen sich als Klartext exportieren. Geladene Pakete sind nicht enthalten."
+            "value": "Exportiert oder stellt Einstellungen, Versionsquellen, beobachtete Apps und App-Verlauf, letzte Suchen sowie alle Apple-ID-Daten, eigene Avatare, Cookies, Anmeldetokens, Passwörter und Gerätezugangsdaten wieder her. Ein Backup mit Zugangsdaten muss per Passwort verschlüsselt werden; nur Einstellungen und beobachtete Apps lassen sich als Klartext exportieren. Geladene Pakete sind nicht enthalten."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Exporta ou restaura ajustes, fontes de versões, apps acompanhados e registros, buscas recentes e todos os dados do Apple ID, cookies, tokens de login, senhas e credenciais do dispositivo. Um backup com credenciais precisa ser criptografado com senha; apenas ajustes e apps acompanhados podem ser exportados como JSON simples. Pacotes baixados não são incluídos."
+            "value": "Exporta ou restaura ajustes, fontes de versões, apps acompanhados e registros, buscas recentes e todos os dados do Apple ID, avatares personalizados, cookies, tokens de login, senhas e credenciais do dispositivo. Um backup com credenciais precisa ser criptografado com senha; apenas ajustes e apps acompanhados podem ser exportados como JSON simples. Pacotes baixados não são incluídos."
           }
         },
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "تصدير أو استعادة إعدادات التطبيق ومصادر الإصدارات والتطبيقات المتابعة وسجلاتها وعمليات البحث الأخيرة وجميع بيانات Apple ID وملفات تعريف الارتباط ورموز تسجيل الدخول وكلمات المرور وبيانات اعتماد الجهاز. يجب تشفير النسخة التي تتضمن بيانات اعتماد الحساب بكلمة مرور؛ ويمكن تصدير الإعدادات والتطبيقات المتابعة فقط كـ JSON نصي. لا يشمل الحزم المنزّلة."
+            "value": "تصدير أو استعادة إعدادات التطبيق ومصادر الإصدارات والتطبيقات المتابعة وسجلاتها وعمليات البحث الأخيرة وجميع بيانات Apple ID والصور الرمزية المخصصة وملفات تعريف الارتباط ورموز تسجيل الدخول وكلمات المرور وبيانات اعتماد الجهاز. يجب تشفير النسخة التي تتضمن بيانات اعتماد الحساب بكلمة مرور؛ ويمكن تصدير الإعدادات والتطبيقات المتابعة فقط كـ JSON نصي. لا يشمل الحزم المنزّلة."
           }
         }
       }

@@ -502,6 +502,67 @@ final class AccountAvatarStore: ObservableObject {
         }
     }
 
+    private nonisolated static let maxBackupAvatarBytes = 1 * 1024 * 1024
+    private nonisolated static let maxBackupTotalBytes = 8 * 1024 * 1024
+    private nonisolated static let maxBackupAvatarCount = 24
+
+    /// Exports existing on-disk custom avatars as base64 strings keyed by normalized account ID.
+    func exportEncodedAvatars(for accountIDs: [String]) -> [String: String] {
+        var uniqueKeys: [String] = []
+        var seen = Set<String>()
+        for id in accountIDs {
+            let key = Self.normalizedKey(for: id)
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            uniqueKeys.append(key)
+            if uniqueKeys.count >= Self.maxBackupAvatarCount { break }
+        }
+        guard !uniqueKeys.isEmpty else { return [:] }
+        return diskQueue.sync {
+            let fm = FileManager()
+            var encoded: [String: String] = [:]
+            var totalBytes = 0
+            for key in uniqueKeys {
+                let urls = Self.fileURLs(forKey: key)
+                for candidate in [urls.png, urls.jpg] {
+                    guard fm.fileExists(atPath: candidate.path),
+                          let data = try? Data(contentsOf: candidate),
+                          !data.isEmpty,
+                          data.count <= Self.maxBackupAvatarBytes,
+                          totalBytes + data.count <= Self.maxBackupTotalBytes else { continue }
+                    encoded[key] = data.base64EncodedString()
+                    totalBytes += data.count
+                    break
+                }
+            }
+            return encoded
+        }
+    }
+
+    /// Restores base64-encoded custom avatars from a backup through full image validation and re-encoding.
+    func importEncodedAvatars(_ map: [String: String], overwriteExisting: Bool) async {
+        guard !map.isEmpty else { return }
+        let entries = Array(map.prefix(Self.maxBackupAvatarCount))
+        for (rawKey, base64) in entries {
+            let key = Self.normalizedKey(for: rawKey)
+            guard !key.isEmpty,
+                  base64.utf8.count <= (Self.maxBackupAvatarBytes * 4) / 3 + 64,
+                  let data = Data(base64Encoded: base64),
+                  !data.isEmpty,
+                  data.count <= Self.maxBackupAvatarBytes else { continue }
+            if !overwriteExisting {
+                let urls = Self.fileURLs(forKey: key)
+                let exists: Bool = await withCheckedContinuation { continuation in
+                    diskQueue.async {
+                        let fm = FileManager()
+                        continuation.resume(returning: fm.fileExists(atPath: urls.png.path) || fm.fileExists(atPath: urls.jpg.path))
+                    }
+                }
+                if exists { continue }
+            }
+            try? await save(imageData: data, for: key)
+        }
+    }
+
     private nonisolated static func cgImageHasTransparency(_ cgImage: CGImage) -> Bool {
         switch cgImage.alphaInfo {
         case .none, .noneSkipFirst, .noneSkipLast:

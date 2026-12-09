@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import iPadn
 
 final class AccountBackupTests: XCTestCase {
@@ -377,5 +378,94 @@ final class AccountBackupTests: XCTestCase {
         let record = try XCTUnwrap(decoded.storeProofRecords?["a1b2c3d4e5f6"])
         XCTAssertEqual(record.identifier, "0123456789abcdef")
         XCTAssertEqual(record.files, ["adi.pb": "AQIDBA=="])
+    }
+
+
+    // MARK: - 2.4.0 C3: custom avatars travel only with credential exports
+
+    func testAvatarsAreCollectedOnlyForCredentialExports() {
+        var calls: [[String]] = []
+        let exporter: ([String]) -> [String: String] = { ids in
+            calls.append(ids)
+            return ["alice@example.com": "AQID"]
+        }
+
+        XCTAssertNil(AppBackup.avatarsForExport(includeCredentials: false, accountIDs: ["alice@example.com"], exporter: exporter))
+        XCTAssertTrue(calls.isEmpty, "a credential-free export must not even read the avatar store")
+
+        XCTAssertNil(AppBackup.avatarsForExport(includeCredentials: true, accountIDs: [], exporter: exporter))
+        XCTAssertTrue(calls.isEmpty)
+
+        XCTAssertEqual(
+            AppBackup.avatarsForExport(includeCredentials: true, accountIDs: ["alice@example.com"], exporter: exporter),
+            ["alice@example.com": "AQID"]
+        )
+        XCTAssertEqual(calls, [["alice@example.com"]])
+
+        XCTAssertNil(AppBackup.avatarsForExport(includeCredentials: true, accountIDs: ["bob@example.com"]) { _ in [:] },
+                     "no avatars on disk must leave the key out, not write an empty object")
+    }
+
+    func testAvatarFieldRoundTripsAndOlderBackupsDecodeWithoutIt() throws {
+        let withAvatars = AppBackup(
+            settings: ToolSettings(),
+            favorites: [],
+            watch: [:],
+            keptVersions: [:],
+            searchHistory: [],
+            accountAvatars: ["alice@example.com": "iVBORw0KGgo="]
+        )
+        let data = try withAvatars.encoded()
+        XCTAssertTrue(try XCTUnwrap(String(data: data, encoding: .utf8)).contains("\"accountAvatars\""))
+        XCTAssertEqual(try AppBackup.decode(data).accountAvatars, ["alice@example.com": "iVBORw0KGgo="])
+
+        let without = AppBackup(settings: ToolSettings(), favorites: [], watch: [:], keptVersions: [:], searchHistory: [])
+        let plain = try without.encoded()
+        XCTAssertFalse(try XCTUnwrap(String(data: plain, encoding: .utf8)).contains("accountAvatars"),
+                       "nil avatars must not write the key")
+        XCTAssertNil(try AppBackup.decode(plain).accountAvatars)
+    }
+
+    @MainActor
+    func testCredentialFreeExportWritesNoAvatarsOrAccounts() async throws {
+        let store = ToolStore(downloadManager: DownloadManager(previewJobs: []))
+        let url = try await store.exportBackup(includeCredentials: false)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try Data(contentsOf: url)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                                   "a credential-free export is plain JSON")
+        XCTAssertNil(object["accountAvatars"])
+        XCTAssertNil(object["accountSessions"])
+        XCTAssertNil(object["deviceGUID"])
+        XCTAssertNil(try AppBackup.decode(data).accountAvatars)
+    }
+
+    @MainActor
+    func testAvatarStoreExportsAndRestoresEncodedAvatars() async throws {
+        let store = AccountAvatarStore.shared
+        let accountID = "c3-avatar-\(UUID().uuidString)@Example.com"
+        let key = AppleAccount.normalizedIdentifier(accountID)
+        defer { store.remove(for: accountID) }
+
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).pngData { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }
+        try await store.save(imageData: png, for: accountID)
+
+        let exported = store.exportEncodedAvatars(for: [accountID, accountID.uppercased()])
+        XCTAssertEqual(Array(exported.keys), [key], "keys are normalized and de-duplicated")
+        let bytes = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(exported[key])))
+        XCTAssertNotNil(UIImage(data: bytes))
+
+        store.remove(for: accountID)
+        XCTAssertTrue(store.exportEncodedAvatars(for: [accountID]).isEmpty)
+
+        await store.importEncodedAvatars(exported, overwriteExisting: false)
+        XCTAssertEqual(Array(store.exportEncodedAvatars(for: [accountID]).keys), [key])
+
+        await store.importEncodedAvatars([key: "not base64 ***"], overwriteExisting: true)
+        XCTAssertEqual(Array(store.exportEncodedAvatars(for: [accountID]).keys), [key],
+                       "a corrupt entry is skipped and leaves the existing avatar alone")
     }
 }

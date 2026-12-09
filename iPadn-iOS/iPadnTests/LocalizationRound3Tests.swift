@@ -57,9 +57,11 @@ final class LocalizationRound3Tests: XCTestCase {
     }
 
     func testBackupFooterNoLongerOffersPlainExportWithCredentials() {
-        let footer: String.LocalizationValue = "导出或恢复应用设置、版本来源、关注与应用记录、最近搜索，以及全部 Apple 账号资料、Cookie、登录令牌、密码与设备凭证。包含账号凭据时必须设置密码加密；只导出设置与关注记录时可以明文导出。不包含已下载的安装包。"
+        let footer: String.LocalizationValue = "导出或恢复应用设置、版本来源、关注与应用记录、最近搜索，以及全部 Apple 账号资料、自定义头像、Cookie、登录令牌、密码与设备凭证。包含账号凭据时必须设置密码加密；只导出设置与关注记录时可以明文导出。不包含已下载的安装包。"
         let english = AppText.text(footer, in: en)
         XCTAssertTrue(english.contains("must be password-encrypted"), english)
+        XCTAssertTrue(english.contains("custom avatars"), english)
+        XCTAssertTrue(AppText.text(footer, in: hant).contains("自訂頭像"))
         XCTAssertFalse(AppText.text(footer, in: hant).contains("或直接明文"))
         XCTAssertTrue(AppText.text(footer, in: hant).contains("必須設定密碼加密"))
     }

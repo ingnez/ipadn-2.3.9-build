@@ -32,6 +32,8 @@ struct AppBackup: Codable {
     var preferredActiveAccountID: String? = nil
     var deviceGUID: String? = nil
     var storeProofRecords: [String: StoreProofRecord]? = nil
+    /// Optional custom account avatars (normalized account ID -> base64 PNG/JPEG).
+    var accountAvatars: [String: String]? = nil
 
     var effectiveAccountEntries: [AccountSessionEntry] {
         if let sessions = accountSessions, !sessions.isEmpty {
@@ -51,7 +53,7 @@ struct AppBackup: Codable {
 
     private enum CodingKeys: String, CodingKey {
         case format, app, created, settings, favorites, watch, keptVersions, searchHistory
-        case accountProfiles, accountSessions, preferredActiveAccountID, deviceGUID, storeProofRecords
+        case accountProfiles, accountSessions, preferredActiveAccountID, deviceGUID, storeProofRecords, accountAvatars
     }
 
     init(
@@ -67,7 +69,8 @@ struct AppBackup: Codable {
         accountSessions: [AccountSessionEntry]? = nil,
         preferredActiveAccountID: String? = nil,
         deviceGUID: String? = nil,
-        storeProofRecords: [String: StoreProofRecord]? = nil
+        storeProofRecords: [String: StoreProofRecord]? = nil,
+        accountAvatars: [String: String]? = nil
     ) {
         self.format = format
         self.app = app
@@ -82,6 +85,7 @@ struct AppBackup: Codable {
         self.preferredActiveAccountID = preferredActiveAccountID
         self.deviceGUID = deviceGUID
         self.storeProofRecords = storeProofRecords
+        self.accountAvatars = accountAvatars
     }
 
     init(from decoder: Decoder) throws {
@@ -99,6 +103,7 @@ struct AppBackup: Codable {
         self.preferredActiveAccountID = try container.decodeIfPresent(String.self, forKey: .preferredActiveAccountID)
         self.deviceGUID = try container.decodeIfPresent(String.self, forKey: .deviceGUID)
         self.storeProofRecords = try container.decodeIfPresent([String: StoreProofRecord].self, forKey: .storeProofRecords)
+        self.accountAvatars = try container.decodeIfPresent([String: String].self, forKey: .accountAvatars)
     }
 
     static func decode(_ rawData: Data) throws -> AppBackup {
@@ -161,6 +166,22 @@ struct AppBackup: Codable {
         let ids = Set(imported.map(\.id))
         var seen = Set<String>()
         return (imported + existing.filter { !ids.contains($0.id) }).filter { seen.insert($0.id).inserted }
+    }
+}
+
+extension AppBackup {
+    /// Custom avatars belong to Apple accounts, so they travel only with a
+    /// backup that also carries the accounts (`includeCredentials`). A
+    /// credential-free export never reads the avatar store and writes no
+    /// `accountAvatars` key. Returns nil when there is nothing to write.
+    static func avatarsForExport(
+        includeCredentials: Bool,
+        accountIDs: [String],
+        exporter: ([String]) -> [String: String]
+    ) -> [String: String]? {
+        guard includeCredentials, !accountIDs.isEmpty else { return nil }
+        let avatars = exporter(accountIDs)
+        return avatars.isEmpty ? nil : avatars
     }
 }
 

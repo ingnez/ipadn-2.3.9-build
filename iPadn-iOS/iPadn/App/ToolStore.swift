@@ -3181,6 +3181,13 @@ final class ToolStore: ObservableObject {
             }
             return true
         }
+        if let avatars = backup.accountAvatars, !avatars.isEmpty {
+            let knownAccountKeys = Set(apple.accounts.map { AppleAccount.normalizedIdentifier($0.id) })
+            let filteredAvatars = avatars.filter { knownAccountKeys.contains(AppleAccount.normalizedIdentifier($0.key)) }
+            if !filteredAvatars.isEmpty {
+                await AccountAvatarStore.shared.importEncodedAvatars(filteredAvatars, overwriteExisting: accountPolicy == .overwriteExisting)
+            }
+        }
         settings = restoredSettings
         updateLocalResults()
         if let accountOutcome {

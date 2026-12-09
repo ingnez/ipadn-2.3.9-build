@@ -11,7 +11,7 @@ import TestFlightKit
 extension ToolStore {
     /// Writes settings, followed apps with their price records, kept
     /// versions, recent searches, and optionally full Apple account sessions (including cookies/tokens/passwords),
-    /// device GUID, and StoreProof records to a file (password-encrypted with AES-256-GCM when required or supplied).
+    /// device GUID, StoreProof records and custom account avatars to a file (password-encrypted with AES-256-GCM when required or supplied).
     func exportBackup(
         password: String? = nil,
         includeCredentials: Bool = true,
@@ -25,6 +25,10 @@ extension ToolStore {
         if includeCredentials && containsAccountCredentials && effectivePassword == nil && !allowPlaintextCredentials {
             throw AccountBackupError.emptyPassword
         }
+        let avatars = AppBackup.avatarsForExport(
+            includeCredentials: includeCredentials,
+            accountIDs: flushedAccounts.map(\.id)
+        ) { AccountAvatarStore.shared.exportEncodedAvatars(for: $0) }
         let backup = AppBackup(
             settings: settings,
             favorites: favorites,
@@ -34,7 +38,8 @@ extension ToolStore {
             accountSessions: sessions.isEmpty ? nil : sessions,
             preferredActiveAccountID: sessions.isEmpty ? nil : apple.activeID,
             deviceGUID: includeCredentials ? apple.guid : nil,
-            storeProofRecords: proofs.isEmpty ? nil : proofs
+            storeProofRecords: proofs.isEmpty ? nil : proofs,
+            accountAvatars: avatars
         )
         let plainData = try backup.encoded()
         return try await Task.detached(priority: .userInitiated) {

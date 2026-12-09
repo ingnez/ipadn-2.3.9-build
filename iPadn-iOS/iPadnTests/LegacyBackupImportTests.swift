@@ -271,6 +271,15 @@ final class LegacyBackupImportTests: XCTestCase {
         XCTAssertTrue(v1.effectiveAccountEntries.isEmpty)
     }
 
+    /// 2.4.0 C3: backups written before avatars existed carry no
+    /// `accountAvatars` key and must still decode, with the field nil.
+    func testBackupsWithoutAvatarFieldStillImport() throws {
+        for fixture in [masterPlaintextV3, masterV2Profiles, masterV1Minimal] {
+            XCTAssertFalse(fixture.contains("accountAvatars"))
+            XCTAssertNil(try AppBackup.decode(Data(fixture.utf8)).accountAvatars)
+        }
+    }
+
     /// The same master file, encrypted by this branch's export, decrypts back
     /// to an identical backup (the path a user re-exporting would take).
     func testMasterBackupSurvivesEncryptionRoundTrip() throws {
