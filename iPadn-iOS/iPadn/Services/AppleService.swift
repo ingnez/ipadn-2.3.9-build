@@ -484,6 +484,28 @@ final class AppleService: ObservableObject {
         return asset
     }
 
+    /// Best-effort artwork URL lookup for an already-owned delisted app via its
+    /// authenticated download ticket. Never refreshes credentials, never triggers
+    /// 2FA, and never acquires a license.
+    func ticketArtworkURL(appID: String, useCache: Bool) async -> URL? {
+        guard let identifier = UInt64(appID), identifier > 0,
+              appID.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let account = active, !account.dsid.isEmpty else { return nil }
+        guard let asset = try? await fetchAsset(
+            appID: appID,
+            versionID: nil,
+            account: account,
+            platform: .iOS,
+            selectedCountry: nil,
+            useCache: useCache,
+            fallback: false,
+            refreshed: true,
+            purchased: false,
+            allowLicenseAcquisition: false
+        ) else { return nil }
+        return asset.app.iconURL
+    }
+
     private func fetchAsset(appID: String, versionID: String?, account: AppleAccount,
                             platform: AppPlatform, selectedCountry: String?,
                             useCache: Bool, fallback: Bool, refreshed: Bool, purchased: Bool,

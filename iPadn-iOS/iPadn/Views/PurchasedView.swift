@@ -346,34 +346,41 @@ struct PurchasedView: View {
                             let subtitle = app.purchaseDate.map {
                                 AppText.text("购于 \(Self.purchaseDateFormatter.string(from: $0))")
                             }
-                            if selecting {
-                                Button { toggle(app.id) } label: {
-                                    HStack(spacing: 12) {
-                                        Image(systemName: selection.contains(app.id) ? "checkmark.circle.fill" : "circle")
-                                            .font(.title2)
-                                            .foregroundStyle(selection.contains(app.id) ? Color.accentColor : Color.secondary)
-                                            .compatibleSymbolReplacement()
-                                        AppRow(app: listing, subtitle: subtitle, badge: badges[app.id])
+                            Group {
+                                if selecting {
+                                    Button { toggle(app.id) } label: {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: selection.contains(app.id) ? "checkmark.circle.fill" : "circle")
+                                                .font(.title2)
+                                                .foregroundStyle(selection.contains(app.id) ? Color.accentColor : Color.secondary)
+                                                .compatibleSymbolReplacement()
+                                            AppRow(app: listing, subtitle: subtitle, badge: badges[app.id])
+                                        }
+                                        .contentShape(Rectangle())
                                     }
-                                    .contentShape(Rectangle())
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(selection.contains(app.id) ? AppText.text("取消选择 \(app.name)") : AppText.text("选择 \(app.name)"))
+                                    .accessibilityAddTraits(selection.contains(app.id) ? .isSelected : [])
+                                } else {
+                                    NavigationLink { AppDetailView(app: listing) } label: {
+                                        AppRow(app: listing, subtitle: subtitle, badge: badges[app.id]) {
+                                            // The App Store's re-download glyph leaves room for the
+                                            // purchase date in longer languages.
+                                            StoreDownloadActionButton(
+                                                app: listing,
+                                                platformOverride: store.settings.store.platform == .iPadOS ? .iPadOS : .iOS,
+                                                cloudWhenIdle: true,
+                                                insideNavigationLink: true,
+                                                alignment: .center,
+                                                idleAccessibilityLabel: AppText.text("下载 \(app.name)")
+                                            )
+                                        }
+                                    }
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(selection.contains(app.id) ? AppText.text("取消选择 \(app.name)") : AppText.text("选择 \(app.name)"))
-                                .accessibilityAddTraits(selection.contains(app.id) ? .isSelected : [])
-                            } else {
-                                NavigationLink { AppDetailView(app: listing) } label: {
-                                    AppRow(app: listing, subtitle: subtitle, badge: badges[app.id]) {
-                                        // The App Store's re-download glyph leaves room for the
-                                        // purchase date in longer languages.
-                                        StoreDownloadActionButton(
-                                            app: listing,
-                                            platformOverride: store.settings.store.platform == .iPadOS ? .iPadOS : .iOS,
-                                            cloudWhenIdle: true,
-                                            insideNavigationLink: true,
-                                            alignment: .center,
-                                            idleAccessibilityLabel: AppText.text("下载 \(app.name)")
-                                        )
-                                    }
+                            }
+                            .onAppear {
+                                if listing.iconURL == nil {
+                                    store.noteVisibleMissingOwnedArtwork(app.id)
                                 }
                             }
                         }

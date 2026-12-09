@@ -303,6 +303,13 @@ final class ToolStore: ObservableObject {
     private var accountSyncTask: Task<Void, Never>?
     private var hostCertificateTask: Task<Void, Never>?
     private var ownedArtworkAttempted = Set<String>()
+    private var delistedArtworkAttempted = Set<String>()
+    private var visibleMissingOwnedArtwork = Set<String>()
+    private var delistedArtworkQueue: [String] = []
+    private var delistedArtworkQueued = Set<String>()
+    private var delistedArtworkTask: Task<Void, Never>?
+    private var delistedArtworkBudgetUsed = 0
+    private static let delistedArtworkSessionBudget = 30
 
     /// The local install address was committed: make the device-created leaf
     /// cover it, so a custom address works without a manual renewal. Runs off
@@ -353,6 +360,7 @@ final class ToolStore: ObservableObject {
             self.ownedError = nil
             self.owned = id.flatMap { self.ownedByAccount[$0] } ?? []
             self.ownedListed = [:]
+            self.resetDelistedArtworkQueue()
             self.updateLocalResults()
             Task { @MainActor in self.accountChanged(to: id) }
         }.store(in: &subscriptions)
@@ -2369,6 +2377,11 @@ final class ToolStore: ObservableObject {
         }
         guard apple.activeID == accountID else { return nil }
         ownedListed = Dictionary(uniqueKeysWithValues: ids.map { ($0, found[$0] != nil) })
+        if let accountID {
+            for id in visibleMissingOwnedArtwork where ownedListed[id] == false {
+                enqueueDelistedArtworkIfEligible(id, accountID: accountID)
+            }
+        }
         return ownedListed.values.filter { !$0 }.count
     }
 
@@ -2808,6 +2821,9 @@ final class ToolStore: ObservableObject {
                         unsavedBatches = 0
                     }
                 }
+                for missingID in batch where urls[missingID] == nil && visibleMissingOwnedArtwork.contains(missingID) {
+                    enqueueDelistedArtworkIfEligible(missingID, accountID: account)
+                }
                 // Keep the public lookup service below its documented request budget.
                 if offset + 50 < ids.count { try await Task.sleep(nanoseconds: 2_500_000_000) }
             } catch is CancellationError {
@@ -2828,6 +2844,79 @@ final class ToolStore: ObservableObject {
         await flushArtworkCacheIfNeeded()
     }
 
+    func noteVisibleMissingOwnedArtwork(_ appID: String) {
+        guard !appID.isEmpty, appID.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let accountID = apple.activeID,
+              ownedStorageError == nil, accountRemoving == nil else { return }
+        if localArtwork(appID) != nil { return }
+        if owned.first(where: { $0.id == appID })?.iconURL != nil { return }
+        visibleMissingOwnedArtwork.insert(appID)
+        enqueueDelistedArtworkIfEligible(appID, accountID: accountID)
+    }
+
+    private func resetDelistedArtworkQueue() {
+        delistedArtworkTask?.cancel()
+        delistedArtworkTask = nil
+        delistedArtworkQueue.removeAll()
+        delistedArtworkQueued.removeAll()
+        visibleMissingOwnedArtwork.removeAll()
+        delistedArtworkBudgetUsed = 0
+    }
+
+    private func enqueueDelistedArtworkIfEligible(_ appID: String, accountID: String) {
+        let country = StoreService.country(forStorefront: apple.active?.storeFront ?? "") ?? settings.store.country
+        let publicAttemptKey = "\(country)|\(appID)"
+        guard ownedArtworkAttempted.contains(publicAttemptKey) || ownedListed[appID] == false else { return }
+        let ticketKey = "\(accountID)|\(appID)"
+        guard !delistedArtworkAttempted.contains(ticketKey),
+              !delistedArtworkQueued.contains(ticketKey),
+              delistedArtworkBudgetUsed + delistedArtworkQueue.count < Self.delistedArtworkSessionBudget else { return }
+        delistedArtworkQueued.insert(ticketKey)
+        delistedArtworkQueue.append(appID)
+        startDelistedArtworkWorkerIfNeeded()
+    }
+
+    private func startDelistedArtworkWorkerIfNeeded() {
+        guard delistedArtworkTask == nil, !delistedArtworkQueue.isEmpty else { return }
+        guard let accountID = apple.activeID else { return }
+        let revision = ownedRevision
+        delistedArtworkTask = Task { @MainActor [weak self] in
+            defer { self?.delistedArtworkTask = nil }
+            var consecutiveFailures = 0
+            while let self, !Task.isCancelled, !self.delistedArtworkQueue.isEmpty {
+                guard self.apple.activeID == accountID,
+                      self.ownedRevision == revision,
+                      self.accountRemoving == nil,
+                      self.delistedArtworkBudgetUsed < Self.delistedArtworkSessionBudget else { return }
+                let appID = self.delistedArtworkQueue.removeFirst()
+                let ticketKey = "\(accountID)|\(appID)"
+                self.delistedArtworkQueued.remove(ticketKey)
+                guard !self.delistedArtworkAttempted.contains(ticketKey) else { continue }
+                if self.localArtwork(appID) != nil || self.owned.first(where: { $0.id == appID })?.iconURL != nil {
+                    self.delistedArtworkAttempted.insert(ticketKey)
+                    continue
+                }
+                self.delistedArtworkAttempted.insert(ticketKey)
+                self.delistedArtworkBudgetUsed += 1
+                if let iconURL = await self.apple.ticketArtworkURL(appID: appID, useCache: self.settings.useSignerCache) {
+                    guard !Task.isCancelled, self.apple.activeID == accountID, self.ownedRevision == revision else { return }
+                    consecutiveFailures = 0
+                    self.backfillRemoteArtwork(iconURL, for: appID)
+                } else {
+                    consecutiveFailures += 1
+                    if consecutiveFailures >= 3 {
+                        self.delistedArtworkQueue.removeAll()
+                        self.delistedArtworkQueued.removeAll()
+                        return
+                    }
+                }
+                if !self.delistedArtworkQueue.isEmpty {
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                }
+            }
+        }
+    }
+
     func deleteAccount(_ id: String) async throws {
         guard !cacheLoading else { throw ToolError.message(AppText.text("正在载入本地记录，请稍后重试")) }
         guard accountRemoving == nil else { throw ToolError.message(AppText.text("正在移除账号，请稍后重试")) }
@@ -2837,6 +2926,7 @@ final class ToolStore: ObservableObject {
         if apple.activeID == id {
             ownedRefreshTask?.cancel()
             ownedRefreshTask = nil
+            resetDelistedArtworkQueue()
         }
         let removingDsid = apple.accounts.first(where: { $0.id == id })?.dsid ?? ""
         var next = ownedByAccount; next.removeValue(forKey: id)
