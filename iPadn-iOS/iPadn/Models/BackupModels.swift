@@ -183,6 +183,44 @@ extension AppBackup {
         let avatars = exporter(accountIDs)
         return avatars.isEmpty ? nil : avatars
     }
+
+    /// Largest JSON plaintext that `importBackup` still accepts once written.
+    /// Encrypted files are a pretty-printed envelope whose `payload` is the
+    /// base64 of plaintext + 28 bytes (GCM nonce and tag); base64 grows 4/3 and
+    /// JSONEncoder escapes "/" (about 1 in 64 characters of random bytes, budgeted
+    /// here as 1 in 32), plus at most a few hundred bytes for the other fields.
+    static func maxPlaintextBytes(encrypted: Bool, importLimit: Int = AccountProfileBackup.maxImportBytes) -> Int {
+        guard encrypted else { return importLimit }
+        let payloadCharacters = max(0, importLimit - 4096) * 32 / 33
+        return max(0, payloadCharacters / 4 * 3 - 28)
+    }
+
+    /// Encodes the backup so the written file stays importable: when it is over
+    /// `maxPlaintextBytes`, the largest custom avatars are dropped first (they are
+    /// the only optional bulk) and the rest is kept. Throws `fileTooLarge` rather
+    /// than return a backup this app would refuse to import.
+    func encodedFittingImportLimit(maxPlaintextBytes: Int) throws -> (data: Data, droppedAvatarCount: Int) {
+        var candidate = self
+        var data = try candidate.encoded()
+        var dropped = 0
+        while data.count > maxPlaintextBytes, var avatars = candidate.accountAvatars, !avatars.isEmpty {
+            var excess = data.count - maxPlaintextBytes
+            let largestFirst = avatars.sorted { lhs, rhs in
+                lhs.value.utf8.count != rhs.value.utf8.count
+                    ? lhs.value.utf8.count > rhs.value.utf8.count
+                    : lhs.key < rhs.key
+            }
+            for (key, value) in largestFirst where excess > 0 {
+                avatars.removeValue(forKey: key)
+                excess -= key.utf8.count + value.utf8.count
+                dropped += 1
+            }
+            candidate.accountAvatars = avatars.isEmpty ? nil : avatars
+            data = try candidate.encoded()
+        }
+        guard data.count <= maxPlaintextBytes else { throw AccountBackupError.fileTooLarge }
+        return (data, dropped)
+    }
 }
 
 struct UnifiedBackupPreview: Equatable {

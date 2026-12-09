@@ -303,13 +303,12 @@ final class ToolStore: ObservableObject {
     private var accountSyncTask: Task<Void, Never>?
     private var hostCertificateTask: Task<Void, Never>?
     private var ownedArtworkAttempted = Set<String>()
-    private var delistedArtworkAttempted = Set<String>()
     private var visibleMissingOwnedArtwork = Set<String>()
-    private var delistedArtworkQueue: [String] = []
-    private var delistedArtworkQueued = Set<String>()
+    private var delistedArtwork = DelistedArtworkQueueState()
     private var delistedArtworkTask: Task<Void, Never>?
-    private var delistedArtworkBudgetUsed = 0
-    private static let delistedArtworkSessionBudget = 30
+    /// Identifies the running worker, so a cancelled worker finishing late can
+    /// never clear the reference to the one that replaced it.
+    private var delistedArtworkWorkerToken: UUID?
 
     /// The local install address was committed: make the device-created leaf
     /// cover it, so a custom address works without a manual renewal. Runs off
@@ -2857,60 +2856,53 @@ final class ToolStore: ObservableObject {
     private func resetDelistedArtworkQueue() {
         delistedArtworkTask?.cancel()
         delistedArtworkTask = nil
-        delistedArtworkQueue.removeAll()
-        delistedArtworkQueued.removeAll()
+        delistedArtworkWorkerToken = nil
+        delistedArtwork.reset()
         visibleMissingOwnedArtwork.removeAll()
-        delistedArtworkBudgetUsed = 0
     }
 
     private func enqueueDelistedArtworkIfEligible(_ appID: String, accountID: String) {
         let country = StoreService.country(forStorefront: apple.active?.storeFront ?? "") ?? settings.store.country
         let publicAttemptKey = "\(country)|\(appID)"
         guard ownedArtworkAttempted.contains(publicAttemptKey) || ownedListed[appID] == false else { return }
-        let ticketKey = "\(accountID)|\(appID)"
-        guard !delistedArtworkAttempted.contains(ticketKey),
-              !delistedArtworkQueued.contains(ticketKey),
-              delistedArtworkBudgetUsed + delistedArtworkQueue.count < Self.delistedArtworkSessionBudget else { return }
-        delistedArtworkQueued.insert(ticketKey)
-        delistedArtworkQueue.append(appID)
+        delistedArtwork.enqueue(appID, accountID: accountID)
+        // Also when the ID was already queued: a worker that stopped early
+        // (account busy being removed) must pick the queue up again.
         startDelistedArtworkWorkerIfNeeded()
     }
 
     private func startDelistedArtworkWorkerIfNeeded() {
-        guard delistedArtworkTask == nil, !delistedArtworkQueue.isEmpty else { return }
+        guard delistedArtworkTask == nil, delistedArtwork.hasPending else { return }
         guard let accountID = apple.activeID else { return }
-        let revision = ownedRevision
+        let token = UUID()
+        delistedArtworkWorkerToken = token
         delistedArtworkTask = Task { @MainActor [weak self] in
-            defer { self?.delistedArtworkTask = nil }
-            var consecutiveFailures = 0
-            while let self, !Task.isCancelled, !self.delistedArtworkQueue.isEmpty {
+            defer {
+                if let owner = self, owner.delistedArtworkWorkerToken == token {
+                    owner.delistedArtworkWorkerToken = nil
+                    owner.delistedArtworkTask = nil
+                }
+            }
+            // Not tied to `ownedRevision`: a purchased-list refresh mid-run used to end the
+            // worker with IDs still queued (never retried, since they stayed "queued") and
+            // threw away a lookup that had already succeeded. `backfillRemoteArtwork` only
+            // fills rows that still have no icon, so a newer list is safe to update.
+            while let self, !Task.isCancelled {
                 guard self.apple.activeID == accountID,
-                      self.ownedRevision == revision,
                       self.accountRemoving == nil,
-                      self.delistedArtworkBudgetUsed < Self.delistedArtworkSessionBudget else { return }
-                let appID = self.delistedArtworkQueue.removeFirst()
-                let ticketKey = "\(accountID)|\(appID)"
-                self.delistedArtworkQueued.remove(ticketKey)
-                guard !self.delistedArtworkAttempted.contains(ticketKey) else { continue }
+                      let appID = self.delistedArtwork.popNext(accountID: accountID) else { return }
                 if self.localArtwork(appID) != nil || self.owned.first(where: { $0.id == appID })?.iconURL != nil {
-                    self.delistedArtworkAttempted.insert(ticketKey)
+                    self.delistedArtwork.markSatisfied(appID, accountID: accountID)
                     continue
                 }
-                self.delistedArtworkAttempted.insert(ticketKey)
-                self.delistedArtworkBudgetUsed += 1
-                if let iconURL = await self.apple.ticketArtworkURL(appID: appID, useCache: self.settings.useSignerCache) {
-                    guard !Task.isCancelled, self.apple.activeID == accountID, self.ownedRevision == revision else { return }
-                    consecutiveFailures = 0
+                self.delistedArtwork.beginLookup(appID, accountID: accountID)
+                let iconURL = await self.apple.ticketArtworkURL(appID: appID, useCache: self.settings.useSignerCache)
+                guard !Task.isCancelled, self.apple.activeID == accountID else { return }
+                self.delistedArtwork.recordLookup(succeeded: iconURL != nil)
+                if let iconURL {
                     self.backfillRemoteArtwork(iconURL, for: appID)
-                } else {
-                    consecutiveFailures += 1
-                    if consecutiveFailures >= 3 {
-                        self.delistedArtworkQueue.removeAll()
-                        self.delistedArtworkQueued.removeAll()
-                        return
-                    }
                 }
-                if !self.delistedArtworkQueue.isEmpty {
+                if self.delistedArtwork.hasPending {
                     try? await Task.sleep(nanoseconds: 800_000_000)
                 }
             }
@@ -3283,3 +3275,86 @@ extension ToolStore {
     }
 }
 #endif
+
+/// Session queue for the delisted-app artwork backfill (2.4.0 C2). Pure state, so
+/// the budget, de-duplication and stop rules are unit-tested without network or
+/// accounts; `ToolStore` runs the lookups.
+struct DelistedArtworkQueueState {
+    /// Ticket lookups allowed per account session.
+    static let sessionBudget = 30
+    /// After this many lookups in a row come back empty, stop until the account changes.
+    static let maxConsecutiveFailures = 3
+
+    private(set) var pending: [String] = []
+    private(set) var pendingKeys = Set<String>()
+    /// Kept across `reset()`: each account/app pair is looked up at most once per launch.
+    private(set) var attemptedKeys = Set<String>()
+    private(set) var budgetUsed = 0
+    private(set) var consecutiveFailures = 0
+    private(set) var stopped = false
+
+    static func ticketKey(accountID: String, appID: String) -> String {
+        "\(accountID)|\(appID)"
+    }
+
+    var hasPending: Bool {
+        !stopped && !pending.isEmpty && budgetUsed < Self.sessionBudget
+    }
+
+    /// Queues an app; false when it is a duplicate, already tried, over budget, or the queue stopped.
+    @discardableResult
+    mutating func enqueue(_ appID: String, accountID: String) -> Bool {
+        let key = Self.ticketKey(accountID: accountID, appID: appID)
+        guard !stopped,
+              !attemptedKeys.contains(key),
+              !pendingKeys.contains(key),
+              budgetUsed + pending.count < Self.sessionBudget else { return false }
+        pendingKeys.insert(key)
+        pending.append(appID)
+        return true
+    }
+
+    /// The next app to look up, or nil when empty, stopped or out of budget.
+    mutating func popNext(accountID: String) -> String? {
+        while hasPending {
+            let appID = pending.removeFirst()
+            let key = Self.ticketKey(accountID: accountID, appID: appID)
+            pendingKeys.remove(key)
+            if !attemptedKeys.contains(key) { return appID }
+        }
+        return nil
+    }
+
+    /// The app already has artwork: no lookup, no budget spent.
+    mutating func markSatisfied(_ appID: String, accountID: String) {
+        attemptedKeys.insert(Self.ticketKey(accountID: accountID, appID: appID))
+    }
+
+    /// A lookup is about to run: costs one unit of budget and is not repeated this launch.
+    mutating func beginLookup(_ appID: String, accountID: String) {
+        attemptedKeys.insert(Self.ticketKey(accountID: accountID, appID: appID))
+        budgetUsed += 1
+    }
+
+    mutating func recordLookup(succeeded: Bool) {
+        if succeeded {
+            consecutiveFailures = 0
+            return
+        }
+        consecutiveFailures += 1
+        if consecutiveFailures >= Self.maxConsecutiveFailures {
+            stopped = true
+            pending.removeAll()
+            pendingKeys.removeAll()
+        }
+    }
+
+    /// Account switched or removed: drop queued work and the per-session counters.
+    mutating func reset() {
+        pending.removeAll()
+        pendingKeys.removeAll()
+        budgetUsed = 0
+        consecutiveFailures = 0
+        stopped = false
+    }
+}

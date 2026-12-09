@@ -505,6 +505,22 @@ final class AccountAvatarStore: ObservableObject {
     private nonisolated static let maxBackupAvatarBytes = 1 * 1024 * 1024
     private nonisolated static let maxBackupTotalBytes = 8 * 1024 * 1024
     private nonisolated static let maxBackupAvatarCount = 24
+    /// Exported avatars are 512 px squares. A backup entry claiming far larger
+    /// pixel dimensions would be fully decoded before downscaling (a 1 MB PNG
+    /// can declare 10000x10000, ~400 MB of pixels), so it is refused unread.
+    nonisolated static let maxBackupAvatarSide = 2048
+
+    /// Reads only the image header: true when it is a decodable image no larger
+    /// than `maxBackupAvatarSide` on either side.
+    nonisolated static func backupAvatarDimensionsAcceptable(_ data: Data) -> Bool {
+        let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary),
+              CGImageSourceGetCount(source) > 0,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, options as CFDictionary) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else { return false }
+        return width > 0 && height > 0 && width <= maxBackupAvatarSide && height <= maxBackupAvatarSide
+    }
 
     /// Exports existing on-disk custom avatars as base64 strings keyed by normalized account ID.
     func exportEncodedAvatars(for accountIDs: [String]) -> [String: String] {
@@ -548,7 +564,8 @@ final class AccountAvatarStore: ObservableObject {
                   base64.utf8.count <= (Self.maxBackupAvatarBytes * 4) / 3 + 64,
                   let data = Data(base64Encoded: base64),
                   !data.isEmpty,
-                  data.count <= Self.maxBackupAvatarBytes else { continue }
+                  data.count <= Self.maxBackupAvatarBytes,
+                  Self.backupAvatarDimensionsAcceptable(data) else { continue }
             if !overwriteExisting {
                 let urls = Self.fileURLs(forKey: key)
                 let exists: Bool = await withCheckedContinuation { continuation in

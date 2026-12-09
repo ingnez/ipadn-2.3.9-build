@@ -41,13 +41,25 @@ extension ToolStore {
             storeProofRecords: proofs.isEmpty ? nil : proofs,
             accountAvatars: avatars
         )
-        let plainData = try backup.encoded()
+        // Avatars can push an encrypted backup past the 16 MB import limit
+        // (8 MB of images is ~15.4 MB once base64-encoded twice); never write a
+        // file that this app would then refuse to import.
+        let fitted = try backup.encodedFittingImportLimit(
+            maxPlaintextBytes: AppBackup.maxPlaintextBytes(encrypted: effectivePassword != nil)
+        )
+        if fitted.droppedAvatarCount > 0 {
+            AppLog.warn("Backup export: left out \(fitted.droppedAvatarCount) custom avatar(s) to stay under the import size limit")
+        }
+        let plainData = fitted.data
         return try await Task.detached(priority: .userInitiated) {
             let outputData: Data
             if let effectivePassword {
                 outputData = try BackupCrypto.encrypt(plainData, password: effectivePassword)
             } else {
                 outputData = plainData
+            }
+            guard outputData.count <= AccountProfileBackup.maxImportBytes else {
+                throw AccountBackupError.fileTooLarge
             }
             let day = Date().formatted(.iso8601.year().month().day())
             let url = FileManager.default.temporaryDirectory

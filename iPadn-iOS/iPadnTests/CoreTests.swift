@@ -3784,3 +3784,78 @@ private final class LockedList<Element: Sendable>: @unchecked Sendable {
     func append(_ element: Element) { lock.lock(); storage.append(element); lock.unlock() }
 }
 
+// MARK: - C2 review: delisted-artwork queue budget, de-duplication and stop rule
+
+final class DelistedArtworkQueueTests: XCTestCase {
+    func testBudgetCapsQueuedAndLookedUpApps() {
+        var state = DelistedArtworkQueueState()
+        let accepted = (1...(DelistedArtworkQueueState.sessionBudget + 1)).filter { state.enqueue("\($0)", accountID: "acct") }
+        XCTAssertEqual(accepted.count, DelistedArtworkQueueState.sessionBudget)
+
+        var lookups = 0
+        while let appID = state.popNext(accountID: "acct") {
+            state.beginLookup(appID, accountID: "acct")
+            state.recordLookup(succeeded: true)
+            lookups += 1
+        }
+        XCTAssertEqual(lookups, DelistedArtworkQueueState.sessionBudget)
+        XCTAssertFalse(state.enqueue("999", accountID: "acct"), "no budget left this session")
+    }
+
+    func testDuplicatesAndAttemptedAppsAreNotQueuedAgain() {
+        var state = DelistedArtworkQueueState()
+        XCTAssertTrue(state.enqueue("1", accountID: "acct"))
+        XCTAssertFalse(state.enqueue("1", accountID: "acct"))
+        XCTAssertTrue(state.enqueue("1", accountID: "other"), "keys are per account")
+        XCTAssertEqual(state.popNext(accountID: "acct"), "1")
+        state.beginLookup("1", accountID: "acct")
+        state.recordLookup(succeeded: false)
+        XCTAssertFalse(state.enqueue("1", accountID: "acct"), "looked up once per launch")
+
+        state.reset()
+        XCTAssertFalse(state.enqueue("1", accountID: "acct"), "reset keeps the attempted set")
+        XCTAssertTrue(state.enqueue("2", accountID: "acct"))
+    }
+
+    func testAppsWithArtworkSpendNoBudget() {
+        var state = DelistedArtworkQueueState()
+        state.enqueue("1", accountID: "acct")
+        let appID = state.popNext(accountID: "acct")
+        XCTAssertEqual(appID, "1")
+        state.markSatisfied("1", accountID: "acct")
+        XCTAssertEqual(state.budgetUsed, 0)
+        XCTAssertFalse(state.hasPending)
+    }
+
+    func testThreeFailuresInARowStopTheSessionUntilReset() {
+        var state = DelistedArtworkQueueState()
+        for id in 1...6 { state.enqueue("\(id)", accountID: "acct") }
+        for _ in 0..<DelistedArtworkQueueState.maxConsecutiveFailures {
+            let appID = state.popNext(accountID: "acct")!
+            state.beginLookup(appID, accountID: "acct")
+            state.recordLookup(succeeded: false)
+        }
+        XCTAssertTrue(state.stopped)
+        XCTAssertFalse(state.hasPending)
+        XCTAssertNil(state.popNext(accountID: "acct"))
+        XCTAssertFalse(state.enqueue("7", accountID: "acct"), "new rows must not restart lookups after the stop")
+
+        state.reset()
+        XCTAssertFalse(state.stopped)
+        XCTAssertTrue(state.enqueue("7", accountID: "acct"))
+    }
+
+    func testASuccessClearsTheFailureStreak() {
+        var state = DelistedArtworkQueueState()
+        for id in 1...5 { state.enqueue("\(id)", accountID: "acct") }
+        for succeeded in [false, false, true, false, false] {
+            let appID = state.popNext(accountID: "acct")!
+            state.beginLookup(appID, accountID: "acct")
+            state.recordLookup(succeeded: succeeded)
+        }
+        XCTAssertFalse(state.stopped)
+        XCTAssertEqual(state.consecutiveFailures, 2)
+        XCTAssertEqual(state.budgetUsed, 5)
+    }
+}
+

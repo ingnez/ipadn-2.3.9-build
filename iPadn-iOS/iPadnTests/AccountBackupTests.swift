@@ -468,4 +468,90 @@ final class AccountBackupTests: XCTestCase {
         XCTAssertEqual(Array(store.exportEncodedAvatars(for: [accountID]).keys), [key],
                        "a corrupt entry is skipped and leaves the existing avatar alone")
     }
+
+    // MARK: - C3 review: exports must stay importable, avatar import refuses pixel bombs
+
+    func testEncryptedBackupAtPlaintextBudgetStillImports() throws {
+        let budget = AppBackup.maxPlaintextBytes(encrypted: true)
+        // GCM output is pseudorandom whatever the plaintext, so the payload's
+        // base64 (and its escaped "/") behaves like a real backup's.
+        let plaintext = Data(repeating: 0x41, count: budget)
+        let encrypted = try BackupCrypto.encrypt(plaintext, password: "c3-review")
+        XCTAssertLessThanOrEqual(encrypted.count, AccountProfileBackup.maxImportBytes,
+                                 "a plaintext at the budget must still fit the import limit once encrypted")
+        XCTAssertEqual(try BackupCrypto.decrypt(encrypted, password: "c3-review"), plaintext)
+    }
+
+    func testEncryptedBackupOverTheOldWorstCaseWasRefusedOnImport() throws {
+        // 8 MB of avatars is ~11.36 MB of escaped base64; with ~1.24 MB of other
+        // data the encrypted file used to exceed 16 MB and could not be imported.
+        let plaintext = Data(repeating: 0x7B, count: 12_600_000)
+        XCTAssertGreaterThan(plaintext.count, AppBackup.maxPlaintextBytes(encrypted: true))
+        let encrypted = try BackupCrypto.encrypt(plaintext, password: "c3-review")
+        XCTAssertGreaterThan(encrypted.count, AccountProfileBackup.maxImportBytes)
+        XCTAssertThrowsError(try BackupCrypto.decrypt(encrypted, password: "c3-review")) { error in
+            XCTAssertEqual(error as? AccountBackupError, .fileTooLarge)
+        }
+        XCTAssertEqual(AppBackup.maxPlaintextBytes(encrypted: false), AccountProfileBackup.maxImportBytes)
+    }
+
+    func testOversizedBackupDropsLargestAvatarsFirst() throws {
+        let base = AppBackup(settings: ToolSettings(), favorites: [], watch: [:], keptVersions: [:], searchHistory: [])
+        let baseSize = try base.encoded().count
+        var backup = base
+        backup.accountAvatars = [
+            "a@example.com": String(repeating: "A", count: 6_000),
+            "b@example.com": String(repeating: "B", count: 3_000),
+            "c@example.com": String(repeating: "C", count: 1_000)
+        ]
+        let limit = baseSize + 6_000
+        XCTAssertGreaterThan(try backup.encoded().count, limit)
+
+        let fitted = try backup.encodedFittingImportLimit(maxPlaintextBytes: limit)
+        XCTAssertLessThanOrEqual(fitted.data.count, limit)
+        XCTAssertEqual(fitted.droppedAvatarCount, 1)
+        let decoded = try AppBackup.decode(fitted.data)
+        XCTAssertEqual(Set(try XCTUnwrap(decoded.accountAvatars).keys), ["b@example.com", "c@example.com"],
+                       "only the largest avatar is left out")
+
+        let roomy = try backup.encodedFittingImportLimit(maxPlaintextBytes: AccountProfileBackup.maxImportBytes)
+        XCTAssertEqual(roomy.droppedAvatarCount, 0)
+        XCTAssertEqual(roomy.data, try backup.encoded())
+
+        let onlyAvatarsTooBig = try backup.encodedFittingImportLimit(maxPlaintextBytes: baseSize)
+        XCTAssertEqual(onlyAvatarsTooBig.droppedAvatarCount, 3)
+        XCTAssertNil(try AppBackup.decode(onlyAvatarsTooBig.data).accountAvatars, "all dropped writes no key")
+    }
+
+    func testBackupThatCannotFitThrowsInsteadOfWritingAnUnimportableFile() {
+        let backup = AppBackup(settings: ToolSettings(), favorites: [], watch: [:], keptVersions: [:], searchHistory: [],
+                               accountAvatars: ["a@example.com": "AQID"])
+        XCTAssertThrowsError(try backup.encodedFittingImportLimit(maxPlaintextBytes: 16)) { error in
+            XCTAssertEqual(error as? AccountBackupError, .fileTooLarge)
+        }
+    }
+
+    @MainActor
+    func testBackupAvatarImportRefusesOversizedPixelDimensions() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        func png(_ width: CGFloat, _ height: CGFloat) -> Data {
+            UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).pngData { ctx in
+                UIColor.systemOrange.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            }
+        }
+        let wide = png(2_100, 4)
+        XCTAssertFalse(AccountAvatarStore.backupAvatarDimensionsAcceptable(wide))
+        XCTAssertTrue(AccountAvatarStore.backupAvatarDimensionsAcceptable(png(512, 512)))
+        XCTAssertFalse(AccountAvatarStore.backupAvatarDimensionsAcceptable(Data("not an image".utf8)))
+
+        let store = AccountAvatarStore.shared
+        let accountID = "c3-bomb-\(UUID().uuidString)@example.com"
+        let key = AppleAccount.normalizedIdentifier(accountID)
+        defer { store.remove(for: accountID) }
+        await store.importEncodedAvatars([key: wide.base64EncodedString()], overwriteExisting: true)
+        XCTAssertTrue(store.exportEncodedAvatars(for: [accountID]).isEmpty,
+                      "an entry larger than an exported avatar is refused before decoding")
+    }
 }
